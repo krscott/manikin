@@ -64,7 +64,8 @@ def save_animation(
     On failure, `staging` is kept so the save can be retried.
     """
     try:
-        (staging / "animation.json").write_text(json.dumps(document, indent=2) + "\n")
+        # Compact: an animation has thousands of entries that nobody reads by hand.
+        (staging / "animation.json").write_text(json.dumps(document) + "\n")
         return claim_dir(staging, out_dir, saved_dir_name(name=name, now=now))
     except OSError as e:
         return SaveError(f"Cannot save the animation in {out_dir}: {e.strerror or e}")

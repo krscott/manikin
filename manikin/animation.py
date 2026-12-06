@@ -1,9 +1,12 @@
 """Animations: the poses estimated from each frame of a clip.
 
 A still pose faces -Y with the pelvis at the origin. An animation keeps the
-subject's turns and movement instead, relative to its first pose: that pose
-faces -Y at the origin, and later poses are rotated and moved as the subject
-turned and moved. This assumes a static, level camera.
+subject's turns and movement instead. It starts facing -Y, and later poses turn
+as the subject turned. Horizontally, the root moves as the subject moved from the
+first pose. Vertically, it is the hips' height above the ground relative to the
+subject's standing height, so a clip that starts crouched stays on the ground.
+This assumes a static, level camera, so the ground is at a fixed height relative
+to it.
 """
 
 import statistics
@@ -41,7 +44,8 @@ class AnimatedPose:
     """A pose turned and moved relative to the animation's first pose."""
 
     bones: Mapping[Bone, BoneFrame]
-    # Pelvis offset from its position in the first pose, in meters.
+    # Meters: X and Y from the pelvis's position in the first pose, and Z from
+    # the hips' standing height above the ground.
     root: Vec3
     # Joint positions including `root`, for previews.
     joints: Mapping[Joint, Vec3]
@@ -58,10 +62,13 @@ def animated_poses(animation: Animation) -> list[AnimatedPose | None]:
     # Undo the first pose's facing, so the animation starts facing -Y.
     to_start = rotation_z(-first.facing)
     origin = np.array(first.position)
+    ground = _ground(animation)
+    standing = leg_length(animation) + _ankle_height(animation, ground)
 
     def animate(pose: Pose) -> AnimatedPose:
         turn = rotation_z(pose.facing - first.facing)
-        root = to_start @ (np.array(pose.position) - origin)
+        x, y, _ = to_start @ (np.array(pose.position) - origin)
+        root = np.array([x, y, _height(pose, _HIPS) - ground - standing])
         return AnimatedPose(
             bones={
                 bone: BoneFrame(
@@ -78,6 +85,39 @@ def animated_poses(animation: Animation) -> list[AnimatedPose | None]:
         )
 
     return [None if pose is None else animate(pose) for pose in animation.frames]
+
+
+_HIPS = (Joint.HIP_L, Joint.HIP_R)
+_ANKLES = (Joint.ANKLE_L, Joint.ANKLE_R)
+_FEET = (*_ANKLES, Joint.BALL_L, Joint.BALL_R, Joint.TOE_TIP_L, Joint.TOE_TIP_R)
+
+
+def _poses(animation: Animation) -> list[Pose]:
+    return [pose for pose in animation.frames if pose is not None]
+
+
+def _height(pose: Pose, joints: tuple[Joint, ...], *, lowest: bool = False) -> float:
+    """Height relative to the camera of the joints' mean, or of the lowest one."""
+    heights = [pose.joints[joint][2] for joint in joints]
+    relative = min(heights) if lowest else sum(heights) / len(heights)
+    return pose.position[2] + relative
+
+
+def _ground(animation: Animation) -> float:
+    """Height of the ground relative to the camera.
+
+    Feet touch the ground in most clips, so the lowest foot points over the clip
+    mark it. A low percentile ignores a few frames with misplaced feet.
+    """
+    lowest = [_height(pose, _FEET, lowest=True) for pose in _poses(animation)]
+    return float(np.percentile(lowest, 5))
+
+
+def _ankle_height(animation: Animation, ground: float) -> float:
+    """The subject's typical ankle height above the ground with a foot down."""
+    return statistics.median(
+        _height(pose, _ANKLES, lowest=True) - ground for pose in _poses(animation)
+    )
 
 
 def leg_length(animation: Animation) -> float:

@@ -190,10 +190,13 @@ phone was held roughly level. `version` changes whenever the format changes
 incompatibly.
 
 An animation's poses use the same `bones`, but keep the subject's turns
-relative to the first pose, which faces -Y. Each pose's `root` is the pelvis's
-movement in meters from the first pose, in the same axes. `leg_length` is the
-subject's hip-to-ankle length in meters, for scaling `root` to a rig. Both
-assume the camera did not move.
+relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
+same axes, is how far the hips are from standing: X and Y from where the pelvis
+was in the first pose, and Z from the subject's standing hip height above the
+ground. A clip that starts crouched therefore stays on the ground. manikin finds
+the ground from the lowest foot points over the clip. `leg_length` is the
+subject's hip-to-ankle length in meters, for scaling `root` to a rig. All of
+this assumes the camera did not move.
 
 ## Limitations
 

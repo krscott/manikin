@@ -11,12 +11,14 @@ it to Rigify without a matching rest pose, a bone map, and a third-party
 retargeter.
 
 A still pose drops the subject's yaw and position because they are incidental to
-the photo. In an animation they are the motion, so an animation keeps them
-relative to its first frame: the character starts facing its own forward and in
-place, then turns and moves as the subject did. This assumes a static, level
-camera. Translation comes from the model's camera-relative body position and is
-scaled to the rig by leg length; motion toward or away from the camera is the
-least accurate, because it is inferred from apparent size.
+the photo. In an animation they are the motion, so an animation keeps them: the
+character starts facing its own forward and in place, then turns and moves as
+the subject did. This assumes a static, level camera. Translation comes from the
+model's camera-relative body position and is scaled to the rig by leg length;
+motion toward or away from the camera is the least accurate, because it is
+inferred from apparent size. Height is measured from the ground, found from the
+lowest foot points over the clip, rather than from the first frame, so a clip
+that starts crouched does not leave the character floating.
 
 Every frame is estimated, and the add-on chooses how densely to key it at
 import. Estimation is fast enough (about 0.15 s per frame on an RTX 4080 SUPER),
