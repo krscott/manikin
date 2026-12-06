@@ -253,3 +253,58 @@ progress {
 .status p {
   margin: 0;
 }
+
+#smoothing {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#smoothing legend {
+  padding: 0 0 4px;
+  color: var(--muted);
+}
+
+#smoothing .note {
+  margin: 4px 0 0;
+}
+
+.choices {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 4px;
+}
+
+/* The radio covers its label, so taps and keyboard focus reach it. */
+.choices label {
+  position: relative;
+}
+
+.choices input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.choices span {
+  display: block;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  text-align: center;
+}
+
+.choices input:checked + span {
+  background: #374151;
+  color: var(--text);
+}
+
+.choices input:focus-visible + span {
+  outline: 2px solid var(--accent);
+}

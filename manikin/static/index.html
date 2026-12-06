@@ -87,6 +87,18 @@
           <span class="right">Orange</span>: subject's right
         </p>
         <ul id="warnings"></ul>
+        <fieldset id="smoothing" hidden>
+          <legend>Smooth distance</legend>
+          <div class="choices">
+            <label><input type="radio" name="smoothing" value="off" /><span>Off</span></label>
+            <label><input type="radio" name="smoothing" value="light" /><span>Light</span></label>
+            <label><input type="radio" name="smoothing" value="strong" /><span>Strong</span></label>
+          </div>
+          <p class="note">
+            Steadies movement toward and away from the phone; see it in 3D. You can change this
+            when importing into Blender.
+          </p>
+        </fieldset>
         <label class="field">
           Name (optional)
           <input id="pose-name" type="text" autocomplete="off" placeholder="e.g. sword stance" />

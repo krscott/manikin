@@ -5,6 +5,7 @@ const COLORS = { L: "#3b82f6", R: "#f97316", C: "#e5e7eb" };
 const MAX_CLIP_SECONDS = 60;
 const MAX_VIDEO_BYTES = 2 * 1024 ** 3;
 const POLL_MS = 1000;
+const DEFAULT_SMOOTHING = "light";
 
 const $ = (id) => document.getElementById(id);
 const sections = ["capture", "trim", "processing", "preview", "saved", "failed"];
@@ -269,6 +270,8 @@ async function showPreview() {
   $("tab-photo").textContent = animated ? "Video" : "Photo";
   $("scrubber").hidden = !animated;
   $("clip").hidden = !animated;
+  $("smoothing").hidden = !animated;
+  $("smoothing").querySelector(`[value="${DEFAULT_SMOOTHING}"]`).checked = true;
   selectTab("photo");
 
   const warnings = $("warnings");
@@ -349,7 +352,13 @@ function createPlayer(item) {
       `${formatTime(index / fps)} · ${index + 1}/${frames.length}` + (frame ? "" : " · no person");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (frame) drawSkeleton(ctx, edges, frame.image_points, k);
-    viewer?.update(frame?.joints ?? null);
+    updateViewer();
+  }
+
+  function updateViewer() {
+    const frame = frames[shownFrame];
+    if (frame) viewer?.update(frame.joints, preview.smoothing[smoothingLevel()][shownFrame]);
+    else viewer?.update(null);
   }
 
   // The clip's frames are at index / fps; seek to the middle of a frame.
@@ -387,6 +396,7 @@ function createPlayer(item) {
 
   slider.addEventListener("input", onInput);
   $("play").addEventListener("click", onPlay);
+  $("smoothing").addEventListener("change", updateViewer);
   video.addEventListener("play", onPlayState);
   video.addEventListener("pause", onPlayState);
   video.addEventListener("loadeddata", onLoaded, { once: true });
@@ -398,12 +408,17 @@ function createPlayer(item) {
       if (callback !== null) cancelAnimationFrame(callback);
       slider.removeEventListener("input", onInput);
       $("play").removeEventListener("click", onPlay);
+      $("smoothing").removeEventListener("change", updateViewer);
       video.removeEventListener("play", onPlayState);
       video.removeEventListener("pause", onPlayState);
       video.removeEventListener("loadeddata", onLoaded);
       clearVideo(video);
     },
   };
+}
+
+function smoothingLevel() {
+  return $("smoothing").querySelector(":checked").value;
 }
 
 // Pose joints use Blender axes (Z up, subject facing -Y); three.js uses Y up.
@@ -488,8 +503,10 @@ function createViewer(container, edges, initialJoints, view = null) {
   controls.addEventListener("change", render);
 
   return {
-    update(jointsByName) {
+    // `shift` moves the whole body, in the joints' axes.
+    update(jointsByName, shift = [0, 0, 0]) {
       place(jointsByName);
+      body.position.copy(toThree(shift));
       if (!container.hidden) render();
     },
     dispose() {
@@ -536,7 +553,7 @@ async function accept() {
     const response = await fetch(`${apiPath(current)}/accept`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("pose-name").value.trim() }),
+      body: JSON.stringify({ name: $("pose-name").value.trim(), smoothing: smoothingLevel() }),
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 404) {

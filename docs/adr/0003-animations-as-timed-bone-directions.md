@@ -26,6 +26,12 @@ import. Estimation is fast enough (about 0.15 s per frame on an RTX 4080 SUPER),
 and choosing the density in Blender, where the motion is seen, avoids
 recapturing.
 
+The distance from the camera is noisy enough to shake the whole body, so it is
+smoothed, but the file keeps the raw root motion, with the smoothing chosen in
+the preview and the camera's position beside it. The add-on applies the
+smoothing at import, where it can be changed, again without recapturing. Only
+distance is smoothed: smoothing the joints would soften fast moves.
+
 ## Considered options
 
 - BVH: rejected as above.
@@ -33,3 +39,5 @@ recapturing.
   folder importer anyway.
 - Sampling frames on the phone at capture time: faster, but fixes key density
   before the result can be seen.
+- Saving smoothed root motion: the add-on would need no smoothing of its own, but
+  a poor choice on the phone could not be undone.

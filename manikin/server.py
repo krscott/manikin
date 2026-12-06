@@ -157,7 +157,7 @@ def create_app(
     async def accept_pose(request: Request) -> Response:
         expire_pending()
         pose_id = request.path_params["pose_id"]
-        name = await _read_name(request)
+        name = await _read_text(request, "name")
         if isinstance(name, Response):
             return name
         # Pop first so a repeated Accept cannot save the same pose twice.
@@ -267,9 +267,16 @@ def create_app(
         if found is None or not isinstance(found.state, Ready):
             return _error(404, MISSING_ANIMATION)
         ready = found.state
-        name = await _read_name(request)
+        name = await _read_text(request, "name")
         if isinstance(name, Response):
             return name
+        level = await _read_text(request, "smoothing")
+        if isinstance(level, Response):
+            return level
+        smoothing = anim.SMOOTHING_LEVELS.get(level)
+        if smoothing is None:
+            levels = ", ".join(anim.SMOOTHING_LEVELS)
+            return _error(400, f"smoothing must be one of: {levels}")
         if job is not found or found.state is not ready:
             # Accepted or retaken while reading the request.
             return _error(404, MISSING_ANIMATION)
@@ -280,7 +287,10 @@ def create_app(
 
         def save() -> Path | SaveError:
             document = anim.animation_file(
-                animation, backend=backend.name, manikin_version=__version__
+                animation,
+                smoothing=smoothing,
+                backend=backend.name,
+                manikin_version=__version__,
             )
             return save_animation(
                 staging=found.staging,
@@ -382,18 +392,16 @@ class _NoStore:
         await self.app(scope, receive, send_no_store)
 
 
-async def _read_name(request: Request) -> str | Response:
-    """The optional name in an Accept request's JSON body."""
+async def _read_text(request: Request, key: str) -> str | Response:
+    """A string in an Accept request's JSON body, empty if missing."""
     try:
         body: object = await request.json() if await request.body() else {}
     except ValueError:
         return _error(400, "The request body must be JSON")
-    name = (
-        cast(dict[str, object], body).get("name", "") if isinstance(body, dict) else ""
-    )
-    if not isinstance(name, str):
-        return _error(400, "name must be a string")
-    return name
+    value = cast(dict[str, object], body).get(key, "") if isinstance(body, dict) else ""
+    if not isinstance(value, str):
+        return _error(400, f"{key} must be a string")
+    return value
 
 
 def _span(start: str | None, end: str | None) -> tuple[float, float] | str:

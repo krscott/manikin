@@ -1,6 +1,8 @@
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from manikin.animation import (
@@ -8,8 +10,10 @@ from manikin.animation import (
     Animation,
     animated_poses,
     animation_file,
+    camera_position,
     leg_length,
     preview_json,
+    smoothed_roots,
 )
 from manikin.pose import Bone, Joint, Pose
 
@@ -95,9 +99,12 @@ def test_a_crouched_start_stays_on_the_ground(standing: Pose, crouched: Pose) ->
 
 def test_animation_file(standing: Pose) -> None:
     animation = Animation(fps=30, frames=[standing, None, standing])
-    document = animation_file(animation, backend="fake", manikin_version="0")
+    document = animation_file(
+        animation, smoothing=0.1, backend="fake", manikin_version="0"
+    )
     assert document["format"] == ANIMATION_FORMAT
     assert document["fps"] == 30
+    assert document["smoothing"] == 0.1
     frames = document["frames"]
     assert len(frames) == 3
     assert frames[1] is None
@@ -122,3 +129,71 @@ def test_preview_warns_about_gaps(sample_pose: Pose) -> None:
     assert preview["frames"][1] is None
     assert preview["warnings"] == ["No person found in 1 of 2 frames"]
     assert set(preview["frames"][0]) == {"joints", "image_points"}
+
+
+def test_camera_position(standing: Pose) -> None:
+    first = turned(standing, math.radians(30), (1.0, 3.0, -0.2))
+    later = turned(standing, math.radians(120), (2.0, 4.0, -0.2))
+    animation = Animation(fps=30, frames=[first, later])
+    camera = camera_position(animation)
+    # The hips are 5 cm below the pelvis, and the camera is at the origin of
+    # `position`.
+    for pose, animated in zip((first, later), animated_poses(animation)):
+        assert animated is not None
+        x, y, z = pose.position
+        assert math.dist(animated.root, camera) == pytest.approx(
+            math.hypot(x, y, z - 0.05)
+        )
+        assert animated.root[2] - camera[2] == pytest.approx(z - 0.05)
+
+
+CAMERA = (1.0, 4.0, 0.3)
+
+
+def smooth(roots: Sequence[Sequence[float] | None], seconds: float = 0.1) -> np.ndarray:
+    smoothed = smoothed_roots(roots, camera=CAMERA, fps=30, seconds=seconds)
+    return np.array([root for root in smoothed if root is not None])
+
+
+def roughness(values: np.ndarray) -> float:
+    return float(np.abs(np.diff(values, n=2)).max())
+
+
+def test_smoothing_steadies_distance_along_the_line_of_sight() -> None:
+    # Standing still, with a distance error that alternates between frames.
+    ray = np.array([0.0, 0.0, 0.0]) - CAMERA
+    roots = np.array([CAMERA + ray * (1 + 0.01 * (-1) ** i) for i in range(60)])
+    smoothed = smooth(roots.tolist())
+    assert roughness(np.linalg.norm(roots - CAMERA, axis=1)) > 0.1
+    assert roughness(np.linalg.norm(smoothed - CAMERA, axis=1)) < 0.005
+    # Still in line with the same point in the video.
+    assert np.cross(smoothed - CAMERA, ray) == pytest.approx(0, abs=1e-9)
+
+
+def test_smoothing_keeps_steady_movement_through_gaps_and_to_the_ends() -> None:
+    # Walking straight away from the camera at 1.5 m/s.
+    ray = -np.array(CAMERA) / math.hypot(*CAMERA)
+    roots = [(CAMERA + ray * (3 + 1.5 * i / 30)).tolist() for i in range(60)]
+    gaps = [None if 20 <= i < 30 else root for i, root in enumerate(roots)]
+    smoothed = smoothed_roots(gaps, camera=CAMERA, fps=30, seconds=0.2)
+    assert [root is None for root in smoothed] == [root is None for root in gaps]
+    expected = [root for root in gaps if root is not None]
+    assert smooth(gaps, 0.2) == pytest.approx(np.array(expected))
+
+
+def test_smoothing_a_single_pose_keeps_it() -> None:
+    assert smooth([None, (0.1, 0.2, 0.3), None])[0] == pytest.approx((0.1, 0.2, 0.3))
+
+
+def test_preview_shifts_joints_by_smoothing_level(standing: Pose) -> None:
+    # The hips, 5 cm below the pelvis, are level with the camera.
+    frames = [
+        replace(standing, position=(0.0, 3.0 + 0.05 * (-1) ** i, 0.05))
+        for i in range(30)
+    ]
+    shifts = preview_json(Animation(fps=30, frames=[*frames, None]))["smoothing"]
+    assert set(shifts) == {"off", "light", "strong"}
+    assert shifts["off"] == [[0, 0, 0]] * 30 + [None]
+    # The error is along camera Y, which is the character's Y here.
+    assert abs(shifts["light"][15][1]) == pytest.approx(0.05, abs=0.005)
+    assert shifts["light"][15][::2] == pytest.approx([0, 0])

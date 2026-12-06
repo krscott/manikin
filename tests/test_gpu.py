@@ -18,7 +18,7 @@ import pytest
 import torch
 
 from manikin import __version__
-from manikin.animation import Animation, animation_file
+from manikin.animation import SMOOTHING_LEVELS, Animation, animation_file
 from manikin.animation_job import AnimationJob, Ready, process_clip
 from manikin.config import defaults
 from manikin.photo import Photo, decode_photo
@@ -131,11 +131,15 @@ def kettlebell(
 
 def test_animation_matches_fixture(kettlebell: Animation) -> None:
     document = animation_file(
-        kettlebell, backend=BACKEND_NAME, manikin_version=__version__
+        kettlebell,
+        smoothing=SMOOTHING_LEVELS["light"],
+        backend=BACKEND_NAME,
+        manikin_version=__version__,
     )
     if os.environ.get("MANIKIN_UPDATE_FIXTURES") == "1":
         ANIMATION_FIXTURE.write_text(json.dumps(document, separators=(",", ":")))
     expected = json.loads(ANIMATION_FIXTURE.read_text())
+    assert math.dist(document["camera"], expected["camera"]) < 0.05
     assert len(document["frames"]) == len(expected["frames"])
     for index, (got, want) in enumerate(zip(document["frames"], expected["frames"])):
         assert (got is None) == (want is None), index

@@ -62,43 +62,65 @@ def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
         Matrix.Translation((2.0, 1.0, 0.0)) @ Matrix.Rotation(math.radians(90), 4, "Z")
     ) @ root.matrix
     bpy.context.view_layer.update()
-    # Importing again at the same frame replaces the first import's keys.
-    for key_step in (2, 4):
-        scene.frame_set(10)
-        result = bpy.ops.import_anim.manikin_animation(
-            filepath=str(path), key_step=key_step, root_motion=True
-        )
     document = addon.load_animation_file(path)
     frames = document["frames"]
-    scale = addon._leg_length(rig) / document["leg_length"]
+    # Importing again at the same frame replaces the first import's keys.
+    scene.frame_set(10)
+    bpy.ops.import_anim.manikin_animation(
+        filepath=str(path), key_step=2, smoothing="off"
+    )
+    raw_error = root_error(addon, rig, document, smoothing=0.0)
+    scene.frame_set(10)
+    result = bpy.ops.import_anim.manikin_animation(filepath=str(path))
 
     # Measure every keyed frame after Blender evaluates the keys, keeping each
-    # bone's worst error and the hips' worst distance from where `root` puts them.
+    # bone's worst error.
     keyed = keyed_frames(addon, rig)
     worst: dict[str, dict[str, float]] = {}
-    rest_hips = addon._hips(rig.data.bones, "head_local")
-    placed = root_placement(rig)
-    root_error = 0.0
     for frame in keyed:
         scene.frame_set(frame)
-        index = min(len(frames) - 1, round((frame - 10) / 24 * document["fps"]))
-        expected = frames[index]
+        expected = frames[video_index(document, frame)]
         for bone, error in errors(addon, rig, expected["bones"]).items():
             previous = worst.setdefault(bone, error)
             for key, value in error.items():
                 previous[key] = max(previous[key], value)
-        target = placed @ (rest_hips + Vector(expected["root"]) * scale)
-        root_error = max(
-            root_error, (addon._hips(rig.pose.bones, "head") - target).length
-        )
     return {
         "operator": sorted(result),
         "keyed": keyed,
         "frame_end": scene.frame_end,
         "last_time": (len(frames) - 1) / document["fps"],
-        "root_error": root_error,
+        "raw_root_error": raw_error,
+        "root_error": root_error(addon, rig, document, document["smoothing"]),
         "errors": worst,
     }
+
+
+def video_index(document: dict[str, Any], frame: int) -> int:
+    """The video frame nearest to a scene frame of `animation`'s import."""
+    index = round((frame - 10) / 24 * document["fps"])
+    return min(len(document["frames"]) - 1, index)
+
+
+def root_error(
+    addon: Any, rig: Any, document: dict[str, Any], smoothing: float
+) -> float:
+    """The hips' worst distance, over the keyed frames, from the smoothed root."""
+    roots = addon.smoothed_roots(
+        [pose and pose["root"] for pose in document["frames"]],
+        camera=document["camera"],
+        fps=document["fps"],
+        seconds=smoothing,
+    )
+    scale = addon._leg_length(rig) / document["leg_length"]
+    rest_hips = addon._hips(rig.data.bones, "head_local")
+    placed = root_placement(rig)
+    worst = 0.0
+    for frame in keyed_frames(addon, rig):
+        bpy.context.scene.frame_set(frame)
+        root = Vector(roots[video_index(document, frame)])
+        target = placed @ (rest_hips + root * scale)
+        worst = max(worst, (addon._hips(rig.pose.bones, "head") - target).length)
+    return worst
 
 
 def spin(addon: Any, rig: Any, path: Path, spun: Path) -> dict[str, Any]:

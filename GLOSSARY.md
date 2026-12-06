@@ -17,6 +17,10 @@ _Avoid_: movie, recording
 The **Poses** estimated from a **Clip**, each at its time in the clip.
 _Avoid_: clip, sequence, mocap
 
+**Smoothing**:
+How strongly an **Animation**'s distance from the camera is steadied. It is a setting saved beside the raw motion, not a change to it.
+_Avoid_: filtering, stabilization
+
 **Backend**:
 The pose estimation model that turns a photo, or a frame of a **Clip**, into a pose.
 _Avoid_: estimator, detector, model (when meaning the whole backend)

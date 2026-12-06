@@ -105,7 +105,9 @@ def test_animation_keys_every_fourth_frame(animated: dict[str, Any]) -> None:
 
 def test_animation_poses_and_moves_the_rig(animated: dict[str, Any]) -> None:
     assert_bones_match(animated["errors"], spine_twist=5.0)
+    # As saved by default, or with the smoothing chosen at import.
     assert animated["root_error"] < 1e-3
+    assert animated["raw_root_error"] < 1e-3
 
 
 def test_a_full_turn_takes_the_short_way_between_keys(spun: dict[str, Any]) -> None:

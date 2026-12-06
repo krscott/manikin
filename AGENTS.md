@@ -127,6 +127,8 @@ rebuild manikin against the host's nixpkgs.
   to `animation.json` and `ANIMATION_FORMAT_VERSION` in `manikin/animation.py`;
   animations embed the pose's `bones`, so a pose format change usually changes
   both.
+- The add-on's `SMOOTHING_LEVELS` and `smoothed_roots` are verbatim copies of
+  those in `manikin/animation.py`; change both (`tests/test_cli.py` checks).
 - Spine ORG bones in a Rigify rig are rigidly parented to tweak bones, so the
   add-on measures the spine on DEF bones. It corrects each control iteratively
   because Rigify's spine controls each move parts of two segments.

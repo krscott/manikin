@@ -75,7 +75,9 @@ For an animation:
    offers to view it. A finished video waits 24 hours for Accept or Retake,
    and restarting manikin discards it.
 4. Check the preview: step through the frames with the slider or **Play**, in
-   the video or the 3D view. Then **Accept** or **Retake** the whole animation.
+   the video or the 3D view. **Smooth distance** steadies movement toward and
+   away from the phone, which is the hardest to estimate; compare its levels in
+   the 3D view. Then **Accept** or **Retake** the whole animation.
 
 The model loads with the first photo or video (several seconds) and unloads
 after `model_idle_timeout` seconds without use, freeing GPU memory. manikin
@@ -111,6 +113,9 @@ poses at the scene's frame rate, extending the scene's end frame if needed:
   `root`. When off, the character stays in place: the import still removes
   the torso's location keys in its span, but adds none. The character turns
   as the subject turned either way.
+- **Smooth distance** (default **As saved**): how strongly to steady root motion
+  toward and away from the camera. The file keeps the raw movement, so you can
+  import again with another level.
 
 For blocking, select the keys and set their interpolation to Constant
 (<kbd>T</kbd> in the Dope Sheet) to see the poses as held keys.
@@ -209,6 +214,11 @@ ground. manikin finds the ground from the lowest foot points over the clip.
 `leg_length` is the subject's hip-to-ankle length in meters, for scaling `root`
 to a rig. All of this assumes the camera did not move.
 
+`root` is the raw estimate. `smoothing` is the level chosen in the preview, as
+the standard deviation in seconds of the Gaussian weights for smoothing each
+`root`'s distance from `camera` (0 is off). `camera` is the camera's position in
+the same axes as `root`.
+
 ## Limitations
 
 - One person per photo. With several people, the result is unpredictable.
@@ -216,11 +226,12 @@ to a rig. All of this assumes the camera did not move.
 - Rigify's spine gives two adjacent segments the same twist source, so spine
   twist can be off by a few degrees.
 - Fingers and facial expression are not captured.
-- Animations are estimated frame by frame without smoothing, so they jitter
-  slightly; keying every few frames hides most of it. Movement toward or away
-  from the camera is the least accurate part of root motion, because it is
-  inferred from the subject's apparent size. Feet are not locked to the
-  ground and may slide.
+- Animations are estimated frame by frame, so the joints jitter slightly;
+  keying every few frames hides most of it. Movement toward or away from the
+  camera is the least accurate part of root motion, because it is inferred from
+  the subject's apparent size. **Smooth distance** removes its jitter but not
+  slow drift, and softens quick steps. Feet are not locked to the ground and may
+  slide.
 - The page is plain HTTP on the tailnet. Browsers mark it "Not secure", which
   does not affect the native camera.
 
