@@ -1,29 +1,45 @@
 # manikin
 
-Turns a phone photo of a person into a still pose that can be applied to a
-Blender Rigify character.
+Turns a phone photo of a person into a still pose, or a phone video into an
+animation, that can be applied to a Blender Rigify character.
 
 ## Language
 
 **Pose**:
-The static body configuration of one person, estimated from one photo. It does not depend on the estimation backend.
-_Avoid_: animation, frame, landmarks
+The static body configuration of one person, estimated from one photo or one frame of a **Clip**. It does not depend on the estimation backend.
+_Avoid_: frame, landmarks
+
+**Clip**:
+A phone video of one person that an **Animation** is estimated from.
+_Avoid_: movie, recording
+
+**Animation**:
+The **Poses** estimated from a **Clip**, each at its time in the clip.
+_Avoid_: clip, sequence, mocap
+
+**Smoothing**:
+How strongly an **Animation**'s distance from the camera is steadied. It is a setting saved beside the raw motion, not a change to it.
+_Avoid_: filtering, stabilization
 
 **Backend**:
-The pose estimation model that turns a photo into a pose.
+The pose estimation model that turns a photo, or a frame of a **Clip**, into a pose.
 _Avoid_: estimator, detector, model (when meaning the whole backend)
 
 **Preview**:
-The view of a pose shown on the phone, so the user can choose Accept or Retake.
+The view of a **Pose** or **Animation** shown on the phone, so the user can choose Accept or Retake.
 
 **Accept**:
-The user's confirmation that a previewed pose is correct, which saves it.
+The user's confirmation that a previewed **Pose** or **Animation** is correct, which saves it.
 
 **Retake**:
-The user's rejection of a previewed pose. It discards the pose and asks for a new photo.
+The user's rejection of a previewed **Pose** or **Animation**. It discards it and asks for a new photo or **Clip**.
 
 **Saved pose**:
 What Accept writes: the original photo, the pose file, and an overlay image, kept together under one name.
+_Avoid_: export, capture, take
+
+**Saved animation**:
+What Accept writes for an **Animation**: the trimmed **Clip** and the animation file, kept together under one name.
 _Avoid_: export, capture, take
 
 **Character space**:

@@ -18,7 +18,7 @@ test-blender *args:
     MANIKIN_BLENDER="$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#blender)/bin/blender" \
         python -m pytest -m blender "$@"
 
-# Rewrite tests/data/kungfu.pose.json from the GPU backend.
+# Rewrite tests/data/kungfu.pose.json and kettlebell.animation.json from the GPU backend.
 regenerate-pose-fixture:
     MANIKIN_UPDATE_FIXTURES=1 python -m pytest -m gpu tests/test_gpu.py
 

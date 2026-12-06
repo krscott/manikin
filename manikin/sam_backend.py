@@ -23,7 +23,7 @@ from manikin.mhr import (
     pose_from_mhr,
     project,
 )
-from manikin.pose import EstimateError, Joint, Pose, Vec2
+from manikin.pose import EstimateError, Joint, NoPerson, Pose, Vec2
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ class SamBackend:
     def loaded(self) -> bool:
         return self._loaded is not None
 
-    def estimate(self, image: np.ndarray) -> Pose | EstimateError:
+    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         """Estimate the pose of the person in an upright RGB image."""
         with self._lock:
             oom_detail = ""
@@ -101,7 +101,7 @@ class SamBackend:
                 )
             return result
 
-    def _load_and_estimate(self, image: np.ndarray) -> Pose | EstimateError:
+    def _load_and_estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         if self._loaded is None:
             loaded = self._load()
             if isinstance(loaded, EstimateError):
@@ -177,20 +177,20 @@ class SamBackend:
         return _Loaded(estimator=estimator, rest=rest)
 
 
-def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | EstimateError:
+def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | NoPerson | EstimateError:
     height, width = image.shape[:2]
     with _quiet():
         # The first pass covers the whole photo. The second re-runs on the person's
         # bounds, so a small figure in a large photo still fills the model input.
         first = loaded.estimator.process_one_image(image, inference_type="body")
         if not first:
-            return EstimateError("No person found in the photo")
+            return NoPerson()
         bbox = _bounds(first[0]["pred_keypoints_2d"], width=width, height=height)
         outputs = loaded.estimator.process_one_image(
             image, bboxes=bbox, inference_type="body"
         )
     if not outputs:
-        return EstimateError("No person found in the photo")
+        return NoPerson()
     out = outputs[0]
 
     flip = np.array([1.0, -1.0, -1.0])  # SAM 3D Body camera frame -> MHR frame.
@@ -215,6 +215,7 @@ def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | EstimateError:
         rest=loaded.rest,
         image_points=image_points,
         image_size=(width, height),
+        camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
     )
 
 

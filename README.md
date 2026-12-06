@@ -1,13 +1,15 @@
 # manikin
 
-Capture a pose from a phone photo and apply it to a Blender
+Capture a pose from a phone photo, or an animation from a phone video, and
+apply it to a Blender
 [Rigify](https://docs.blender.org/manual/en/latest/addons/rigging/rigify/index.html)
 character.
 
 manikin runs on a machine with an NVIDIA GPU and serves a small web page over
-[Tailscale](https://tailscale.com). On your phone, take a photo of one person,
-check the estimated skeleton, and accept it. manikin saves the photo and a
-`pose.json`. A bundled Blender add-on then poses any Rigify rig to match.
+[Tailscale](https://tailscale.com). On your phone, take a photo or video of one
+person, check the estimated skeleton, and accept it. manikin saves a `pose.json`
+or `animation.json`. A bundled Blender add-on then poses or animates any Rigify
+rig to match.
 
 Pose estimation uses Meta's
 [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (ViT-H checkpoint)
@@ -16,7 +18,7 @@ locally on the GPU. See [Licensing](#licensing).
 ## Requirements
 
 - x86_64 Linux with Nix and an NVIDIA GPU (about 4 GB of free VRAM while a
-  photo is processed).
+  photo or video is processed).
 - The `cache.nixos-cuda.org` binary cache. Without it, Nix compiles CUDA PyTorch
   locally, which takes hours.
 - Tailscale on the GPU machine and the phone.
@@ -53,15 +55,33 @@ the URL with a QR code. The firewall must allow the port on the Tailscale
 interface (`tailscale0` by default); the [NixOS module](#nixos-module) can
 open it.
 
-On the phone:
+On the phone, for a still pose:
 
 1. Tap **Take photo** (or **Choose photo**). Frame one person head to toe.
 2. Check the preview: the skeleton drawn over the photo, and an orbitable 3D
    view. Warnings list joints that fall outside the photo.
 3. Tap **Accept**, optionally with a name, or **Retake**.
 
-The model loads with the first photo (several seconds) and unloads after
-`model_idle_timeout` seconds without photos, freeing GPU memory.
+For an animation:
+
+1. Tap **Record video** (or **Choose video**). Keep the phone still, such as on
+   a tripod, and frame one person head to toe throughout.
+2. Choose up to 60 seconds with **Set start** and **Set end**, then tap
+   **Animate**. The whole video is uploaded (up to 2 GB), so a long video takes
+   a while over a slow connection.
+3. manikin trims the video and estimates every frame, up to 30 per second
+   (about 0.15 s per frame on an RTX 4080 SUPER). This continues if the page is
+   closed or you tap **Back** to take photos meanwhile; the start page then
+   offers to view it. A finished video waits 24 hours for Accept or Retake,
+   and restarting manikin discards it.
+4. Check the preview: step through the frames with the slider or **Play**, in
+   the video or the 3D view. **Smooth distance** steadies movement toward and
+   away from the phone, which is the hardest to estimate; compare its levels in
+   the 3D view. Then **Accept** or **Retake** the whole animation.
+
+The model loads with the first photo or video (several seconds) and unloads
+after `model_idle_timeout` seconds without use, freeing GPU memory. manikin
+handles one video at a time; photos still work while a video is processed.
 
 ### Applying a pose in Blender
 
@@ -74,9 +94,36 @@ The model loads with the first photo (several seconds) and unloads after
 
 The add-on switches the arms and legs to FK and rotates the FK controls, torso,
 neck, and head. The rig keeps its own proportions, rest pose, and bone roll. It
-keeps the character facing its own forward direction and does not move it, so
-adjust height and foot contact by hand. Reinstall the add-on after upgrading
-manikin; it refuses `pose.json` versions it does not know.
+keeps the character facing the forward direction of its `root` control and
+does not move it, so adjust height and foot contact by hand. Reinstall the
+add-on after upgrading manikin; it refuses `pose.json` and `animation.json`
+versions it does not know.
+
+To apply an animation, use File > Import > manikin animation (.json) and pick a
+saved `animation.json`. It keys the first pose on the current frame and later
+poses at the scene's frame rate, extending the scene's end frame if needed:
+
+- **Key every N frames** (default 4): how many scene frames apart to key.
+  Blender interpolates between keys. Importing again at the same frame and
+  frame rate replaces the earlier import's keys, so you can change the density
+  without capturing the video again.
+- **Root motion** (default on): move the `torso` control so the hips move as
+  the subject's did, scaled from the subject's leg length to the rig's. It
+  moves relative to the rig's `root` control, so place the character with
+  `root`. When off, the character stays in place: the import still removes
+  the torso's location keys in its span, but adds none. The character turns
+  as the subject turned either way.
+- **Smooth distance** (default **As saved**): how strongly to steady root motion
+  toward and away from the camera. The file keeps the raw movement, so you can
+  import again with another level.
+
+For blocking, select the keys and set their interpolation to Constant
+(<kbd>T</kbd> in the Dope Sheet) to see the poses as held keys.
+
+The saved `clip.mp4` can be loaded as a reference, such as a camera background,
+starting on the same frame. A reference clip plays one video frame per scene
+frame, so set the scene's frame rate to the animation's `fps` to keep it in
+step with the keys; the importer warns when they differ.
 
 ## Configuration
 
@@ -86,11 +133,11 @@ manikin reads `$XDG_CONFIG_HOME/manikin/config.toml` (usually
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `out_dir` | `~/manikin/poses` | Where accepted poses are saved |
+| `out_dir` | `~/manikin/poses` | Where accepted poses and animations are saved |
 | `host` | tailnet IPv4 | Address to listen on and use in the URL |
 | `port` | `8471` | Port to listen on |
 | `model_dir` | `$XDG_DATA_HOME/manikin/models/sam-3d-body-vith` | SAM 3D Body weights |
-| `model_idle_timeout` | `600` | Seconds without photos before unloading the model |
+| `model_idle_timeout` | `600` | Seconds without photos or videos before unloading the model |
 
 ```toml
 out_dir = "~/blender/poses"
@@ -130,13 +177,20 @@ to the system `PATH`, so `manikin --config /etc/manikin/config.toml url` prints
 the service's URL and QR code. The service exits without restarting on bad
 settings or missing model weights; check `journalctl -u manikin`.
 
-## Saved poses
+## Saved poses and animations
 
 Each accepted pose is a directory `<out_dir>/<YYYYMMDD-HHMMSS>[-<name>]/`:
 
 - `photo.jpg` (or `.png`, `.webp`): the photo as uploaded.
 - `pose.json`: the pose.
 - `overlay.png`: the photo with the estimated skeleton.
+
+Each accepted animation is a directory with the same naming:
+
+- `clip.mp4`: the trimmed video, upright, at most 1920 pixels on its longer
+  side and 30 frames per second.
+- `animation.json`: the clip's `fps`, and one entry in `frames` per frame of
+  `clip.mp4`: a pose, or `null` where no person was found.
 
 `pose.json` uses character space: the axes of a Blender character at rest,
 facing -Y with +Z up and +X on the subject's left. The subject's left maps to
@@ -151,13 +205,33 @@ The subject's yaw relative to the camera is removed; lean is kept, assuming the
 phone was held roughly level. `version` changes whenever the format changes
 incompatibly.
 
+An animation's poses use the same `bones`, but keep the subject's turns
+relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
+same axes, is how far the midpoint of the hip joints is from standing: X and Y
+from where it was in the first pose, and Z from the subject's standing hip
+height above the ground. A clip that starts crouched therefore stays on the
+ground. manikin finds the ground from the lowest foot points over the clip.
+`leg_length` is the subject's hip-to-ankle length in meters, for scaling `root`
+to a rig. All of this assumes the camera did not move.
+
+`root` is the raw estimate. `smoothing` is the level chosen in the preview, as
+the standard deviation in seconds of the Gaussian weights for smoothing each
+`root`'s distance from `camera` (0 is off). `camera` is the camera's position in
+the same axes as `root`.
+
 ## Limitations
 
 - One person per photo. With several people, the result is unpredictable.
 - The whole body should be in the photo; joints outside it are guesses.
 - Rigify's spine gives two adjacent segments the same twist source, so spine
-  twist can be off by a degree or two.
+  twist can be off by a few degrees.
 - Fingers and facial expression are not captured.
+- Animations are estimated frame by frame, so the joints jitter slightly;
+  keying every few frames hides most of it. Movement toward or away from the
+  camera is the least accurate part of root motion, because it is inferred from
+  the subject's apparent size. **Smooth distance** removes its jitter but not
+  slow drift, and softens quick steps. Feet are not locked to the ground and may
+  slide.
 - The page is plain HTTP on the tailnet. Browsers mark it "Not secure", which
   does not affect the native camera.
 
@@ -178,7 +252,9 @@ that permission. Third-party parts keep their own licenses:
   checkpoints, or derivatives of them, that you redistribute.
 - The Momentum Human Rig (MHR) model in the checkpoint: Apache 2.0.
 - three.js, vendored in `manikin/static/vendor/three`: MIT.
-- `tests/data/kungfu.jpg`: CC0; see `tests/data/README.md`.
+- FFmpeg, run as a separate program to trim videos: LGPL and GPL.
+- `tests/data/kungfu.jpg`: CC0, and `tests/data/kettlebell.mp4`: CC BY-SA 4.0;
+  see `tests/data/README.md`.
 
 See `docs/adr/` for why manikin uses SAM 3D Body and its own pose format.
 
@@ -208,9 +284,11 @@ python -m pip install --no-deps --no-build-isolation -e .
 
 These need hardware or large downloads, so CI and `nix flake check` skip them:
 
-- `just test-gpu`: runs SAM 3D Body on `tests/data/kungfu.jpg` and compares the
-  result with `tests/data/kungfu.pose.json`. Needs the model weights.
-  `just regenerate-pose-fixture` rewrites the fixture after an intended change.
+- `just test-gpu`: runs SAM 3D Body on `tests/data/kungfu.jpg` and
+  `tests/data/kettlebell.mp4`, and compares the results with
+  `tests/data/kungfu.pose.json` and `tests/data/kettlebell.animation.json`.
+  Needs the model weights.
+  `just regenerate-pose-fixture` rewrites the fixtures after an intended change.
 - `just test-blender`: generates a rig from Rigify's human metarig in headless
   Blender (from the locked nixpkgs), applies the fixture through the add-on's
   import operator, and checks every bone's direction and twist.

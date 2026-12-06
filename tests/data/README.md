@@ -6,3 +6,10 @@
 - `kungfu.pose.json`: the pose manikin estimated from `kungfu.jpg`. Regenerate
   it with `just regenerate-pose-fixture` after changing the pose format or
   backend.
+- `kettlebell.mp4`: seconds 4–9 of
+  [Kettlebell juggling flow by Taco Fleur.webm](https://commons.wikimedia.org/wiki/File:Kettlebell_juggling_flow_by_Taco_Fleur.webm)
+  by Taco Fleur, scaled to 854x480 without audio. Licensed under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), like the
+  original.
+- `kettlebell.animation.json`: the animation manikin estimated from
+  `kettlebell.mp4`, regenerated along with `kungfu.pose.json`.

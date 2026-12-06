@@ -2,19 +2,46 @@ import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
 
 const COLORS = { L: "#3b82f6", R: "#f97316", C: "#e5e7eb" };
+const MAX_CLIP_SECONDS = 60;
+const MAX_VIDEO_BYTES = 2 * 1024 ** 3;
+const POLL_MS = 1000;
+const DEFAULT_SMOOTHING = "light";
 
 const $ = (id) => document.getElementById(id);
-const sections = ["capture", "processing", "preview", "saved", "failed"];
+const sections = ["capture", "trim", "processing", "preview", "saved", "failed"];
 
-let current = null; // { id, preview, file }
+// The item being trimmed, processed, or previewed:
+// { kind: "pose" | "animation", id, preview, file?, clipUrl? }
+let current = null;
 let viewer = null;
+let player = null; // Keeps an animation's overlay, 3D view, and slider in step.
+let trim = null; // { file, url, start, end, duration }
+let upload = null; // The XMLHttpRequest sending a video, so it can be cancelled.
 
 function show(name) {
   for (const s of sections) $(s).hidden = s !== name;
-  if (name !== "preview" && viewer) {
-    viewer.dispose(); // Release the WebGL context once the preview is gone.
+  if (name !== "preview") {
+    player?.dispose();
+    player = null;
+    viewer?.dispose(); // Release the WebGL context once the preview is gone.
     viewer = null;
   }
+  if (name !== "trim" && trim) {
+    clearVideo($("trim-video"));
+    URL.revokeObjectURL(trim.url);
+    trim = null;
+  }
+}
+
+// Stop playback and release the media, which removing `src` alone doesn't do.
+function clearVideo(video) {
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+}
+
+function apiPath(item) {
+  return item.kind === "pose" ? `/api/poses/${item.id}` : `/api/animations/${item.id}`;
 }
 
 function sideColor(name) {
@@ -24,6 +51,7 @@ function sideColor(name) {
 }
 
 function fail(message) {
+  current = null;
   $("error-text").textContent = message;
   show("failed");
 }
@@ -33,20 +61,28 @@ async function refreshModelNote() {
     const status = await (await fetch("/api/status")).json();
     $("model-note").textContent = status.model_loaded
       ? ""
-      : "The model loads with the first photo, which takes a few extra seconds.";
+      : "The model loads with the first photo or video, which takes a few extra seconds.";
     return status.model_loaded;
   } catch {
     return true;
   }
 }
 
-async function submit(file) {
+// `video` adds Back and Cancel video, for a video upload or job.
+function showProcessing(text, progress = null, video = false) {
+  $("processing-text").textContent = text;
+  $("progress").hidden = progress === null;
+  if (progress !== null) $("progress").value = progress;
+  $("processing-actions").hidden = !video;
+  show("processing");
+}
+
+// Photos
+
+async function submitPhoto(file) {
   if (!file) return;
   const loaded = await refreshModelNote();
-  $("processing-text").textContent = loaded
-    ? "Estimating pose…"
-    : "Loading the model and estimating pose…";
-  show("processing");
+  showProcessing(loaded ? "Estimating pose…" : "Loading the model and estimating pose…");
 
   const form = new FormData();
   form.append("photo", file);
@@ -62,16 +98,180 @@ async function submit(file) {
     fail(body.error || `Request failed (${response.status})`);
     return;
   }
-  current = { id: body.id, preview: body.preview, file };
-  $("pose-name").value = "";
+  current = { kind: "pose", id: body.id, preview: body.preview, file };
   showPreview();
 }
 
+// Videos: trim on the phone, upload the whole file with the span, then poll.
+
+function formatTime(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = (seconds - m * 60).toFixed(1).padStart(4, "0");
+  return `${m}:${s}`;
+}
+
+function startTrim(file) {
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  show("trim");
+  trim = { file, url, start: 0, end: MAX_CLIP_SECONDS, duration: null };
+  $("trim-error").textContent = "";
+  $("trim-upload").disabled = false;
+  const video = $("trim-video");
+  video.src = url;
+  updateTrim();
+}
+
+function updateTrim() {
+  const { start, end, duration } = trim;
+  const known = duration !== null;
+  $("trim-span").textContent = known
+    ? `${formatTime(start)} – ${formatTime(end)} · ${(end - start).toFixed(1)} s of ${formatTime(duration)}`
+    : `The first ${MAX_CLIP_SECONDS} seconds`;
+  $("set-start").disabled = !known;
+  $("set-end").disabled = !known;
+}
+
+function setTrimStart() {
+  const t = $("trim-video").currentTime;
+  trim.start = Math.max(0, Math.min(t, trim.duration - 0.1));
+  if (trim.end <= trim.start || trim.end - trim.start > MAX_CLIP_SECONDS) {
+    trim.end = Math.min(trim.duration, trim.start + MAX_CLIP_SECONDS);
+  }
+  updateTrim();
+}
+
+function setTrimEnd() {
+  const t = $("trim-video").currentTime;
+  trim.end = Math.min(trim.duration, Math.max(t, 0.1));
+  if (trim.end <= trim.start || trim.end - trim.start > MAX_CLIP_SECONDS) {
+    trim.start = Math.max(0, trim.end - MAX_CLIP_SECONDS);
+  }
+  updateTrim();
+}
+
+function uploadVideo(file, start, end, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = (upload = new XMLHttpRequest());
+    xhr.open("POST", `/api/animations?start=${start.toFixed(3)}&end=${end.toFixed(3)}`);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => resolve({ ok: xhr.status < 300, status: xhr.status, body: xhr.response ?? {} });
+    xhr.onerror = () => reject(new Error("the upload failed"));
+    xhr.onabort = () => resolve(null);
+    xhr.onloadend = () => (upload = null);
+    xhr.send(file);
+  });
+}
+
+async function submitVideo() {
+  const shown = trim;
+  if (shown.file.size > MAX_VIDEO_BYTES) {
+    $("trim-error").textContent = "The video is larger than 2 GB; choose a shorter one.";
+    return;
+  }
+  // The server takes one video at a time; check before sending a large file.
+  $("trim-upload").disabled = true;
+  const pending = await fetchVideoStatus();
+  if (trim !== shown) return; // Cancelled meanwhile.
+  $("trim-upload").disabled = false;
+  if (pending && pending.state !== "failed") {
+    $("trim-error").textContent =
+      "Another video is still being processed or previewed. Cancel, then View it on the start page.";
+    return;
+  }
+  const { file, start, end } = shown;
+  showProcessing("Uploading video…", 0, true);
+  $("processing-back").hidden = true; // The upload stops if the page is left.
+  let result;
+  try {
+    result = await uploadVideo(file, start, end, (p) => ($("progress").value = p));
+  } catch (e) {
+    fail(`Could not reach manikin: ${e.message}`);
+    return;
+  } finally {
+    $("processing-back").hidden = false;
+  }
+  if (result === null) return; // Cancelled.
+  if (!result.ok) {
+    fail(result.body.error || `Upload failed (${result.status})`);
+    return;
+  }
+  current = { kind: "animation", id: result.body.id };
+  followAnimation(current);
+}
+
+async function followAnimation(item) {
+  while (current === item) {
+    let response;
+    try {
+      response = await fetch(apiPath(item));
+    } catch (e) {
+      if (current !== item) return;
+      showProcessing(`Reconnecting to manikin… (${e.message})`, null, true);
+      await sleep(POLL_MS);
+      continue;
+    }
+    const body = await response.json().catch(() => ({}));
+    if (current !== item) return;
+    if (!response.ok) {
+      fail(body.error || `Request failed (${response.status})`);
+      return;
+    }
+    if (body.state === "failed") {
+      dismiss(item);
+      fail(body.error);
+      return;
+    }
+    if (body.state === "ready") {
+      await loadAnimationPreview(item);
+      return;
+    }
+    if (body.state === "estimating" && body.total) {
+      const text = body.done
+        ? `Estimating frame ${body.done} of ${body.total}…`
+        : "Loading the model…";
+      showProcessing(text, body.done / body.total, true);
+    } else {
+      const text = { uploading: "Receiving video…", trimming: "Trimming video…" }[body.state];
+      showProcessing(text ?? "Saving…", null, true);
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+async function loadAnimationPreview(item) {
+  showProcessing("Loading preview…");
+  try {
+    const response = await fetch(`${apiPath(item)}/preview`);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+    if (current !== item) return;
+    item.preview = body;
+    item.clipUrl = `${apiPath(item)}/clip.mp4`;
+    showPreview();
+  } catch (e) {
+    if (current === item) fail(`Could not load the preview: ${e.message}`);
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Preview
+
 async function showPreview() {
   const shown = current;
-  const { preview, file } = shown;
+  const { preview } = shown;
+  const animated = shown.kind === "animation";
   show("preview");
+  $("pose-name").value = "";
   $("accept-error").textContent = "";
+  $("tab-photo").textContent = animated ? "Video" : "Photo";
+  $("scrubber").hidden = !animated;
+  $("clip").hidden = !animated;
+  $("smoothing").hidden = !animated;
+  $("smoothing").querySelector(`[value="${DEFAULT_SMOOTHING}"]`).checked = true;
   selectTab("photo");
 
   const warnings = $("warnings");
@@ -79,35 +279,46 @@ async function showPreview() {
     ...preview.warnings.map((w) => Object.assign(document.createElement("li"), { textContent: w })),
   );
 
-  await drawOverlay(file, preview);
-  if (current !== shown) return; // Retaken while the photo was decoding.
-  viewer = createViewer($("view-3d"), preview);
-}
-
-async function drawOverlay(file, preview) {
-  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   const canvas = $("overlay");
   const maxWidth = 1280;
-  const scale = Math.min(1, maxWidth / bitmap.width);
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
+  const [width, height] = preview.image_size;
+  const scale = Math.min(1, maxWidth / width);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+
+  if (animated) {
+    const frames = preview.frames;
+    const first = frames.find((f) => f !== null);
+    // Animation joints have the ground at z = 0; look at the middle of the path.
+    const pelvises = frames.filter((f) => f !== null).map((f) => toThree(f.joints.pelvis));
+    const center = pelvises.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(pelvises.length);
+    viewer = createViewer($("view-3d"), preview.edges, first.joints, { groundY: 0, center });
+    player = createPlayer(shown);
+    return;
+  }
+
+  const bitmap = await createImageBitmap(shown.file, { imageOrientation: "from-image" });
+  if (current !== shown) return; // Retaken while the photo was decoding.
   const ctx = canvas.getContext("2d");
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  drawSkeleton(ctx, preview.edges, preview.image_points, canvas.width / width);
+  viewer = createViewer($("view-3d"), preview.edges, preview.joints);
+}
 
-  // Joint pixels refer to the upright photo the server decoded.
-  const k = canvas.width / preview.image_size[0];
-  const pt = (name) => preview.image_points[name].map((v) => v * k);
-  const width = Math.max(2, canvas.width / 200);
+// Joint pixels refer to the upright image the server decoded.
+function drawSkeleton(ctx, edges, imagePoints, k) {
+  const pt = (name) => imagePoints[name].map((v) => v * k);
+  const width = Math.max(2, ctx.canvas.width / 200);
   ctx.lineCap = "round";
   ctx.lineWidth = width;
-  for (const [a, b] of preview.edges) {
+  for (const [a, b] of edges) {
     ctx.strokeStyle = sideColor(a + b);
     ctx.beginPath();
     ctx.moveTo(...pt(a));
     ctx.lineTo(...pt(b));
     ctx.stroke();
   }
-  for (const name of Object.keys(preview.image_points)) {
+  for (const name of Object.keys(imagePoints)) {
     const [x, y] = pt(name);
     ctx.fillStyle = sideColor(name);
     ctx.beginPath();
@@ -116,12 +327,108 @@ async function drawOverlay(file, preview) {
   }
 }
 
+function createPlayer(item) {
+  const { preview, clipUrl } = item;
+  const { frames, fps, edges } = preview;
+  const video = $("clip");
+  const slider = $("frame");
+  const canvas = $("overlay");
+  const ctx = canvas.getContext("2d");
+  const k = canvas.width / preview.image_size[0];
+  let shownFrame = -1;
+  let callback = null;
+
+  slider.max = String(frames.length - 1);
+  slider.value = "0";
+  video.src = clipUrl;
+
+  function showFrame(index) {
+    index = Math.max(0, Math.min(frames.length - 1, index));
+    if (index === shownFrame) return;
+    shownFrame = index;
+    slider.value = String(index);
+    const frame = frames[index];
+    $("frame-label").textContent =
+      `${formatTime(index / fps)} · ${index + 1}/${frames.length}` + (frame ? "" : " · no person");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (frame) drawSkeleton(ctx, edges, frame.image_points, k);
+    updateViewer();
+  }
+
+  function updateViewer() {
+    const frame = frames[shownFrame];
+    if (frame) viewer?.update(frame.joints, preview.smoothing[smoothingLevel()][shownFrame]);
+    else viewer?.update(null);
+  }
+
+  // The clip's frames are at index / fps; seek to the middle of a frame.
+  const frameAt = (time) => Math.floor(time * fps + 1e-3);
+  const seek = (index) => (video.currentTime = (index + 0.5) / fps);
+
+  // Follow the clock with animation frames rather than video frame callbacks,
+  // which stop while the video is hidden behind the 3D tab.
+  function watch() {
+    callback = requestAnimationFrame(() => {
+      showFrame(frameAt(video.currentTime));
+      if (!video.paused) watch();
+    });
+  }
+
+  const onInput = () => {
+    video.pause();
+    const index = Number(slider.value);
+    showFrame(index);
+    seek(index);
+  };
+  const onPlay = () => {
+    if (video.paused) {
+      if (video.ended || shownFrame >= frames.length - 1) video.currentTime = 0;
+      video.play();
+    } else {
+      video.pause();
+    }
+  };
+  const onPlayState = () => {
+    $("play").textContent = video.paused ? "Play" : "Pause";
+    if (!video.paused) watch();
+  };
+  const onLoaded = () => seek(Math.max(shownFrame, 0));
+
+  slider.addEventListener("input", onInput);
+  $("play").addEventListener("click", onPlay);
+  $("smoothing").addEventListener("change", updateViewer);
+  video.addEventListener("play", onPlayState);
+  video.addEventListener("pause", onPlayState);
+  video.addEventListener("loadeddata", onLoaded, { once: true });
+  showFrame(0);
+  onPlayState();
+
+  return {
+    dispose() {
+      if (callback !== null) cancelAnimationFrame(callback);
+      slider.removeEventListener("input", onInput);
+      $("play").removeEventListener("click", onPlay);
+      $("smoothing").removeEventListener("change", updateViewer);
+      video.removeEventListener("play", onPlayState);
+      video.removeEventListener("pause", onPlayState);
+      video.removeEventListener("loadeddata", onLoaded);
+      clearVideo(video);
+    },
+  };
+}
+
+function smoothingLevel() {
+  return $("smoothing").querySelector(":checked").value;
+}
+
 // Pose joints use Blender axes (Z up, subject facing -Y); three.js uses Y up.
 function toThree([x, y, z]) {
   return new THREE.Vector3(x, z, -y);
 }
 
-function createViewer(container, preview) {
+// Without `view`, the grid is under the lowest joint and the camera looks at the
+// pelvis, which still poses keep at the origin.
+function createViewer(container, edges, initialJoints, view = null) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   container.replaceChildren(renderer.domElement);
@@ -130,42 +437,57 @@ function createViewer(container, preview) {
   scene.background = new THREE.Color("#0b0f19");
   scene.add(new THREE.HemisphereLight("#ffffff", "#334155", 2.5));
 
-  const joints = Object.fromEntries(
-    Object.entries(preview.joints).map(([name, p]) => [name, toThree(p)]),
-  );
-  const minY = Math.min(...Object.values(joints).map((p) => p.y));
-  const grid = new THREE.GridHelper(3, 12, "#475569", "#1e293b");
-  grid.position.y = minY;
+  const groundY = view?.groundY ?? Math.min(...Object.values(initialJoints).map((p) => toThree(p).y));
+  const center = view?.center ?? new THREE.Vector3(0, 0.1, 0);
+  const grid = new THREE.GridHelper(4, 16, "#475569", "#1e293b");
+  grid.position.set(center.x, groundY, center.z);
   scene.add(grid);
 
   const materials = {};
   const material = (color) =>
     (materials[color] ??= new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
-  const up = new THREE.Vector3(0, 1, 0);
-  for (const [a, b] of preview.edges) {
-    const start = joints[a];
-    const end = joints[b];
-    const length = start.distanceTo(end);
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, length, 10), material(sideColor(a + b)));
-    mesh.position.copy(start).add(end).multiplyScalar(0.5);
-    mesh.quaternion.setFromUnitVectors(up, end.clone().sub(start).normalize());
-    scene.add(mesh);
-  }
+  const body = new THREE.Group();
+  scene.add(body);
+  // Unit-length bones, stretched and aimed on each update.
+  const bone = new THREE.CylinderGeometry(0.018, 0.018, 1, 10);
+  const bones = edges.map(([a, b]) => {
+    const mesh = new THREE.Mesh(bone, material(sideColor(a + b)));
+    body.add(mesh);
+    return { a, b, mesh };
+  });
   const sphere = new THREE.SphereGeometry(0.03, 12, 8);
-  for (const [name, p] of Object.entries(joints)) {
+  const spheres = Object.keys(initialJoints).map((name) => {
     const mesh = new THREE.Mesh(sphere, material(sideColor(name)));
-    mesh.position.copy(p);
-    scene.add(mesh);
+    body.add(mesh);
+    return { name, mesh };
+  });
+
+  const up = new THREE.Vector3(0, 1, 0);
+  function place(jointsByName) {
+    body.visible = jointsByName !== null;
+    if (!jointsByName) return;
+    const joints = Object.fromEntries(
+      Object.entries(jointsByName).map(([name, p]) => [name, toThree(p)]),
+    );
+    for (const { a, b, mesh } of bones) {
+      const start = joints[a];
+      const end = joints[b];
+      mesh.scale.set(1, start.distanceTo(end), 1);
+      mesh.position.copy(start).add(end).multiplyScalar(0.5);
+      mesh.quaternion.setFromUnitVectors(up, end.clone().sub(start).normalize());
+    }
+    for (const { name, mesh } of spheres) mesh.position.copy(joints[name]);
   }
+  place(initialJoints);
 
   const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 50);
-  camera.position.set(0, 0.2, 3.2);
+  camera.position.set(center.x, center.y + 0.1, center.z + 3.2);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, 0.1, 0);
+  controls.target.copy(center);
   controls.update();
 
   // Draw on demand: when the view is resized (including when its tab is shown,
-  // since hidden views measure 0x0) and when the user orbits.
+  // since hidden views measure 0x0), when the user orbits, and on updates.
   const render = () => renderer.render(scene, camera);
   const observer = new ResizeObserver(() => {
     const { clientWidth: w, clientHeight: h } = container;
@@ -181,10 +503,18 @@ function createViewer(container, preview) {
   controls.addEventListener("change", render);
 
   return {
+    // `shift` moves the whole body, in the joints' axes.
+    update(jointsByName, shift = [0, 0, 0]) {
+      place(jointsByName);
+      body.position.copy(toThree(shift));
+      if (!container.hidden) render();
+    },
     dispose() {
       observer.disconnect();
       controls.dispose();
-      scene.traverse((object) => object.geometry?.dispose());
+      bone.dispose();
+      sphere.dispose();
+      grid.geometry.dispose();
       for (const m of Object.values(materials)) m.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
@@ -200,12 +530,18 @@ function selectTab(name) {
   $("view-3d").hidden = name !== "3d";
 }
 
+function dismiss(item) {
+  return fetch(apiPath(item), { method: "DELETE" }).catch(() => {});
+}
+
 async function discard() {
-  if (current) {
-    fetch(`/api/poses/${current.id}`, { method: "DELETE" }).catch(() => {});
-  }
-  current = null;
-  restart();
+  const item = current;
+  const uploading = upload !== null;
+  upload?.abort();
+  restart({ videoStatus: false });
+  if (item) await dismiss(item);
+  // The server notices an aborted upload a moment later; don't offer it.
+  if (!uploading) refreshVideoStatus();
 }
 
 async function accept() {
@@ -214,18 +550,18 @@ async function accept() {
   for (const b of buttons) b.disabled = true;
   $("accept-error").textContent = "";
   try {
-    const response = await fetch(`/api/poses/${current.id}/accept`, {
+    const response = await fetch(`${apiPath(current)}/accept`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("pose-name").value.trim() }),
+      body: JSON.stringify({ name: $("pose-name").value.trim(), smoothing: smoothingLevel() }),
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 404) {
-      fail(body.error || "This pose is no longer waiting; take the photo again");
+      fail(body.error || "This preview is no longer waiting; take it again");
       return;
     }
     if (!response.ok) {
-      // The server keeps the pose, so stay here and let the user retry.
+      // The server keeps it, so stay here and let the user retry.
       $("accept-error").textContent = body.error || `Saving failed (${response.status})`;
       return;
     }
@@ -239,19 +575,85 @@ async function accept() {
   }
 }
 
-function restart() {
-  for (const input of [$("camera-input"), $("file-input")]) input.value = "";
+function restart({ videoStatus = true } = {}) {
+  current = null;
+  for (const id of ["camera-input", "file-input", "record-input", "video-input"]) $(id).value = "";
   show("capture");
   refreshModelNote();
+  if (videoStatus) refreshVideoStatus();
+  else $("video-status").hidden = true;
 }
 
-$("camera-input").addEventListener("change", (e) => submit(e.target.files[0]));
-$("file-input").addEventListener("change", (e) => submit(e.target.files[0]));
+// The server's video job, or null if there is none or the server is
+// unreachable (the next action reports that).
+async function fetchVideoStatus() {
+  try {
+    const status = await (await fetch("/api/animations/current")).json();
+    return status.id ? status : null;
+  } catch {
+    return null;
+  }
+}
+
+// A video keeps processing on the server while the page is closed or showing
+// something else; offer to go back to it.
+let videoStatus = null;
+async function refreshVideoStatus() {
+  $("video-status").hidden = true;
+  const status = await fetchVideoStatus();
+  if (!status || current || $("capture").hidden) return;
+  videoStatus = status;
+  const failed = status.state === "failed";
+  $("video-status-text").textContent = failed
+    ? `Your last video failed: ${status.error}`
+    : status.state === "ready"
+      ? "Your video is ready to preview."
+      : "A video is being processed.";
+  $("video-status-view").textContent = failed ? "Dismiss" : "View";
+  $("video-status").hidden = false;
+}
+
+function viewVideoStatus() {
+  const item = { kind: "animation", id: videoStatus.id };
+  $("video-status").hidden = true;
+  if (videoStatus.state === "failed") {
+    dismiss(item);
+    return;
+  }
+  current = item;
+  followAnimation(item);
+}
+
+$("camera-input").addEventListener("change", (e) => submitPhoto(e.target.files[0]));
+$("file-input").addEventListener("change", (e) => submitPhoto(e.target.files[0]));
+$("record-input").addEventListener("change", (e) => startTrim(e.target.files[0]));
+$("video-input").addEventListener("change", (e) => startTrim(e.target.files[0]));
+$("trim-video").addEventListener("loadedmetadata", (e) => {
+  const duration = e.target.duration;
+  if (!trim || !Number.isFinite(duration) || duration <= 0) return;
+  trim.duration = duration;
+  trim.end = Math.min(duration, MAX_CLIP_SECONDS);
+  updateTrim();
+});
+$("trim-video").addEventListener("error", () => {
+  if (!trim) return;
+  // Some browsers can't play every phone format; the server can still read it.
+  $("trim-error").textContent =
+    `This browser can't play the video, so the first ${MAX_CLIP_SECONDS} seconds will be used.`;
+});
+$("set-start").addEventListener("click", setTrimStart);
+$("set-end").addEventListener("click", setTrimEnd);
+$("trim-cancel").addEventListener("click", () => restart());
+$("trim-upload").addEventListener("click", submitVideo);
+$("cancel-processing").addEventListener("click", discard);
+// Leave a video processing on the server and go back to take photos.
+$("processing-back").addEventListener("click", () => restart());
+$("video-status-view").addEventListener("click", viewVideoStatus);
 $("tab-photo").addEventListener("click", () => selectTab("photo"));
 $("tab-3d").addEventListener("click", () => selectTab("3d"));
 $("retake").addEventListener("click", discard);
 $("accept").addEventListener("click", accept);
-$("again").addEventListener("click", restart);
-$("try-again").addEventListener("click", restart);
+$("again").addEventListener("click", () => restart());
+$("try-again").addEventListener("click", () => restart());
 
 restart();

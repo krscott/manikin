@@ -55,7 +55,7 @@ def serve(args: argparse.Namespace) -> int:
     )
     app = create_app(backend=backend, out_dir=config.out_dir)
     log.info("manikin %s: open %s on your phone", __version__, listen.url)
-    log.info("Saving poses to %s", config.out_dir)
+    log.info("Saving poses and animations to %s", config.out_dir)
     uvicorn.run(
         app,
         host=listen.bind_host,
@@ -89,7 +89,7 @@ def blender_script(args: argparse.Namespace) -> int:
     print(f"Wrote {target}")
     print(
         "Install it in Blender: Edit > Preferences > Add-ons > Install from Disk, "
-        "then use File > Import > manikin pose (.json)."
+        "then use File > Import > manikin pose (.json) or manikin animation (.json)."
     )
     return 0
 
@@ -117,7 +117,10 @@ def _listen(config: Config) -> Listen | None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manikin",
-        description="Capture a pose from a phone photo for a Blender Rigify rig.",
+        description=(
+            "Capture poses and animations from phone photos and videos for "
+            "Blender Rigify rigs."
+        ),
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -141,7 +144,9 @@ def _parser() -> argparse.ArgumentParser:
         "serve", help="run the app for your phone", allow_abbrev=False
     )
     listen_options(serve_cmd)
-    serve_cmd.add_argument("--out-dir", type=Path, help="directory for accepted poses")
+    serve_cmd.add_argument(
+        "--out-dir", type=Path, help="directory for accepted poses and animations"
+    )
     serve_cmd.add_argument(
         "--model-dir", type=Path, help="directory with SAM 3D Body weights"
     )
