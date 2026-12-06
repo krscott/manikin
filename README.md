@@ -1,13 +1,15 @@
 # manikin
 
-Capture a pose from a phone photo and apply it to a Blender
+Capture a pose from a phone photo, or an animation from a phone video, and
+apply it to a Blender
 [Rigify](https://docs.blender.org/manual/en/latest/addons/rigging/rigify/index.html)
 character.
 
 manikin runs on a machine with an NVIDIA GPU and serves a small web page over
-[Tailscale](https://tailscale.com). On your phone, take a photo of one person,
-check the estimated skeleton, and accept it. manikin saves the photo and a
-`pose.json`. A bundled Blender add-on then poses any Rigify rig to match.
+[Tailscale](https://tailscale.com). On your phone, take a photo or video of one
+person, check the estimated skeleton, and accept it. manikin saves a `pose.json`
+or `animation.json`. A bundled Blender add-on then poses or animates any Rigify
+rig to match.
 
 Pose estimation uses Meta's
 [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (ViT-H checkpoint)
@@ -16,7 +18,7 @@ locally on the GPU. See [Licensing](#licensing).
 ## Requirements
 
 - x86_64 Linux with Nix and an NVIDIA GPU (about 4 GB of free VRAM while a
-  photo is processed).
+  photo or video is processed).
 - The `cache.nixos-cuda.org` binary cache. Without it, Nix compiles CUDA PyTorch
   locally, which takes hours.
 - Tailscale on the GPU machine and the phone.
@@ -53,15 +55,29 @@ the URL with a QR code. The firewall must allow the port on the Tailscale
 interface (`tailscale0` by default); the [NixOS module](#nixos-module) can
 open it.
 
-On the phone:
+On the phone, for a still pose:
 
 1. Tap **Take photo** (or **Choose photo**). Frame one person head to toe.
 2. Check the preview: the skeleton drawn over the photo, and an orbitable 3D
    view. Warnings list joints that fall outside the photo.
 3. Tap **Accept**, optionally with a name, or **Retake**.
 
-The model loads with the first photo (several seconds) and unloads after
-`model_idle_timeout` seconds without photos, freeing GPU memory.
+For an animation:
+
+1. Tap **Record video** (or **Choose video**). Keep the phone still, such as on
+   a tripod, and frame one person head to toe throughout.
+2. Choose up to 60 seconds with **Set start** and **Set end**, then tap
+   **Animate**. The whole video is uploaded (up to 2 GB), so a long video takes
+   a while over a slow connection.
+3. manikin trims the video and estimates every frame, up to 30 per second
+   (about 0.15 s per frame on an RTX 4080 SUPER). This continues if the page is
+   closed; reopening the page picks it up again.
+4. Check the preview: step through the frames with the slider or **Play**, in
+   the video or the 3D view. Then **Accept** or **Retake** the whole animation.
+
+The model loads with the first photo or video (several seconds) and unloads
+after `model_idle_timeout` seconds without use, freeing GPU memory. manikin
+handles one video at a time; photos still work while a video is processed.
 
 ### Applying a pose in Blender
 
@@ -76,7 +92,22 @@ The add-on switches the arms and legs to FK and rotates the FK controls, torso,
 neck, and head. The rig keeps its own proportions, rest pose, and bone roll. It
 keeps the character facing its own forward direction and does not move it, so
 adjust height and foot contact by hand. Reinstall the add-on after upgrading
-manikin; it refuses `pose.json` versions it does not know.
+manikin; it refuses `pose.json` and `animation.json` versions it does not know.
+
+To apply an animation, use File > Import > manikin animation (.json) and pick a
+saved `animation.json`. It keys the first pose on the current frame and later
+poses at the scene's frame rate, extending the scene's end frame if needed:
+
+- **Key every N frames** (default 4): how many scene frames apart to key.
+  Blender interpolates between keys. Re-import with a different value to
+  change the density; the video does not need to be captured again.
+- **Root motion** (default on): turn the character as the subject turned, and
+  move the `torso` control as the subject moved, scaled from the subject's leg
+  length to the rig's. When off, the torso control's position is left alone,
+  but the character still turns.
+
+The saved `clip.mp4` can be loaded as a reference, such as a camera background,
+starting on the same frame.
 
 ## Configuration
 
@@ -130,13 +161,20 @@ to the system `PATH`, so `manikin --config /etc/manikin/config.toml url` prints
 the service's URL and QR code. The service exits without restarting on bad
 settings or missing model weights; check `journalctl -u manikin`.
 
-## Saved poses
+## Saved poses and animations
 
 Each accepted pose is a directory `<out_dir>/<YYYYMMDD-HHMMSS>[-<name>]/`:
 
 - `photo.jpg` (or `.png`, `.webp`): the photo as uploaded.
 - `pose.json`: the pose.
 - `overlay.png`: the photo with the estimated skeleton.
+
+Each accepted animation is a directory with the same naming:
+
+- `clip.mp4`: the trimmed video, upright, at most 1920 pixels on its longer
+  side and 30 frames per second.
+- `animation.json`: one entry per frame of `clip.mp4`, with its `time` in
+  seconds and a `pose`, or `null` where no person was found.
 
 `pose.json` uses character space: the axes of a Blender character at rest,
 facing -Y with +Z up and +X on the subject's left. The subject's left maps to
@@ -151,13 +189,24 @@ The subject's yaw relative to the camera is removed; lean is kept, assuming the
 phone was held roughly level. `version` changes whenever the format changes
 incompatibly.
 
+An animation's poses use the same `bones`, but keep the subject's turns
+relative to the first pose, which faces -Y. Each pose's `root` is the pelvis's
+movement in meters from the first pose, in the same axes. `leg_length` is the
+subject's hip-to-ankle length in meters, for scaling `root` to a rig. Both
+assume the camera did not move.
+
 ## Limitations
 
 - One person per photo. With several people, the result is unpredictable.
 - The whole body should be in the photo; joints outside it are guesses.
 - Rigify's spine gives two adjacent segments the same twist source, so spine
-  twist can be off by a degree or two.
+  twist can be off by a few degrees.
 - Fingers and facial expression are not captured.
+- Animations are estimated frame by frame without smoothing, so they jitter
+  slightly; keying every few frames hides most of it. Movement toward or away
+  from the camera is the least accurate part of root motion, because it is
+  inferred from the subject's apparent size. Feet are not locked to the
+  ground and may slide.
 - The page is plain HTTP on the tailnet. Browsers mark it "Not secure", which
   does not affect the native camera.
 
@@ -178,7 +227,9 @@ that permission. Third-party parts keep their own licenses:
   checkpoints, or derivatives of them, that you redistribute.
 - The Momentum Human Rig (MHR) model in the checkpoint: Apache 2.0.
 - three.js, vendored in `manikin/static/vendor/three`: MIT.
-- `tests/data/kungfu.jpg`: CC0; see `tests/data/README.md`.
+- FFmpeg, run as a separate program to trim videos: LGPL and GPL.
+- `tests/data/kungfu.jpg`: CC0, and `tests/data/kettlebell.mp4`: CC BY-SA 4.0;
+  see `tests/data/README.md`.
 
 See `docs/adr/` for why manikin uses SAM 3D Body and its own pose format.
 
@@ -208,9 +259,11 @@ python -m pip install --no-deps --no-build-isolation -e .
 
 These need hardware or large downloads, so CI and `nix flake check` skip them:
 
-- `just test-gpu`: runs SAM 3D Body on `tests/data/kungfu.jpg` and compares the
-  result with `tests/data/kungfu.pose.json`. Needs the model weights.
-  `just regenerate-pose-fixture` rewrites the fixture after an intended change.
+- `just test-gpu`: runs SAM 3D Body on `tests/data/kungfu.jpg` and
+  `tests/data/kettlebell.mp4`, and compares the results with
+  `tests/data/kungfu.pose.json` and `tests/data/kettlebell.animation.json`.
+  Needs the model weights.
+  `just regenerate-pose-fixture` rewrites the fixtures after an intended change.
 - `just test-blender`: generates a rig from Rigify's human metarig in headless
   Blender (from the locked nixpkgs), applies the fixture through the add-on's
   import operator, and checks every bone's direction and twist.

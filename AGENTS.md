@@ -123,7 +123,10 @@ rebuild manikin against the host's nixpkgs.
   same.
 - When `pose.json` changes incompatibly, bump `POSE_FORMAT_VERSION` in both
   `manikin/pose.py` and the add-on (`tests/test_cli.py` checks they match), then
-  run `just regenerate-pose-fixture` and `just test-blender`.
+  run `just regenerate-pose-fixture` and `just test-blender`. The same applies
+  to `animation.json` and `ANIMATION_FORMAT_VERSION` in `manikin/animation.py`;
+  animations embed the pose's `bones`, so a pose format change usually changes
+  both.
 - Spine ORG bones in a Rigify rig are rigidly parented to tweak bones, so the
   add-on measures the spine on DEF bones. It corrects each control iteratively
   because Rigify's spine controls each move parts of two segments.

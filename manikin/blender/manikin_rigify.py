@@ -1,15 +1,20 @@
 # Copyright (C) 2026 Kris Scott
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Apply a pose saved by manikin to a Rigify-generated rig.
+"""Apply a pose or animation saved by manikin to a Rigify-generated rig.
 
 Install from Blender: Edit > Preferences > Add-ons > Install from Disk.
-Then select the generated rig and use File > Import > manikin pose (.json).
+Then select the generated rig and use File > Import > manikin pose (.json) or
+manikin animation (.json).
 
 Each pose bone stores a direction and a twist reference in character space
 (+X the character's left, -Y forward, +Z up), read here as the rig's armature
 space. For every bone, the add-on builds the same frame from the rig's own rest
 pose, and rotates the matching FK control by the difference. The rig keeps its
 own proportions, rest pose, and bone roll.
+
+An animation is a pose per video frame, plus the pelvis's movement. The add-on
+keys every Nth scene frame, and moves the `torso` control by the pelvis's
+movement scaled from the subject's leg length to the rig's.
 """
 
 import json
@@ -18,22 +23,29 @@ from pathlib import Path
 from typing import Any
 
 import bpy
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix, Vector
 
 bl_info = {
     "name": "manikin pose importer",
     "author": "manikin",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
-    "location": "File > Import > manikin pose (.json)",
-    "description": "Apply a pose captured by manikin to a Rigify rig",
+    "location": "File > Import > manikin pose / manikin animation (.json)",
+    "description": "Apply a pose or animation captured by manikin to a Rigify rig",
     "category": "Import-Export",
 }
 
 POSE_FORMAT = "manikin-pose"
 POSE_FORMAT_VERSION = 1
+ANIMATION_FORMAT = "manikin-animation"
+ANIMATION_FORMAT_VERSION = 1
+
+# Control moved by an animation's root motion.
+ROOT_CONTROL = "torso"
+# Bones whose lengths give the rig's leg length, per side.
+LEG_BONES = ("ORG-thigh", "ORG-shin")
 
 # Pose bone -> (FK control, first and last bone of the span that shows the body
 # part). The span's first bone also carries its twist. The pelvis has no span:
@@ -85,54 +97,91 @@ class PoseError(Exception):
 
 
 def load_pose_file(path: Path) -> dict[str, Any]:
+    document = _load_document(path, POSE_FORMAT, POSE_FORMAT_VERSION, kind="pose")
+    _check_bones(document.get("bones"), where=str(path))
+    return document
+
+
+def load_animation_file(path: Path) -> dict[str, Any]:
+    document = _load_document(
+        path, ANIMATION_FORMAT, ANIMATION_FORMAT_VERSION, kind="animation"
+    )
+    fps, leg = document.get("fps"), document.get("leg_length")
+    if not (_number(fps) and fps > 0 and _number(leg) and leg > 0):
+        raise PoseError(f"{path} has an invalid fps or leg_length")
+    frames = document.get("frames")
+    if not isinstance(frames, list) or not frames:
+        raise PoseError(f"{path} has no frames")
+    for index, frame in enumerate(frames):
+        where = f"{path}, frame {index}"
+        if not isinstance(frame, dict) or not _number(frame.get("time")):
+            raise PoseError(f"{where} is invalid")
+        pose = frame.get("pose")
+        if pose is None:
+            continue
+        if not isinstance(pose, dict) or not _valid_vector(
+            pose.get("root"), nonzero=False
+        ):
+            raise PoseError(f"{where} has an invalid root")
+        _check_bones(pose.get("bones"), where=where)
+    if all(frame["pose"] is None for frame in frames):
+        raise PoseError(f"{path} has no poses")
+    return document
+
+
+def _load_document(path: Path, kind_format: str, version: int, *, kind: str) -> Any:
     try:
         document = json.loads(path.read_text())
     except (OSError, ValueError) as e:
         raise PoseError(f"Cannot read {path}: {e}") from e
-    if not isinstance(document, dict) or document.get("format") != POSE_FORMAT:
-        raise PoseError(f"{path} is not a manikin pose file")
-    version = document.get("version")
-    if version != POSE_FORMAT_VERSION:
+    if not isinstance(document, dict) or document.get("format") != kind_format:
+        raise PoseError(f"{path} is not a manikin {kind} file")
+    found = document.get("version")
+    if found != version:
         raise PoseError(
-            f"{path} uses pose format version {version}, but this add-on reads "
-            f"version {POSE_FORMAT_VERSION}. Run `manikin blender-script` from the "
+            f"{path} uses {kind} format version {found}, but this add-on reads "
+            f"version {version}. Run `manikin blender-script` from the "
             f"manikin that saved it (version {document.get('manikin_version')}) "
             "and reinstall the add-on."
         )
-    bones = document.get("bones")
-    if not isinstance(bones, dict):
-        raise PoseError(f"{path} has no bones")
-    missing = sorted(set(CONTROLS) - set(bones))
-    if missing:
-        raise PoseError(f"{path} is missing bones: {', '.join(missing)}")
-    for bone in CONTROLS:
-        if not _valid_bone(bones[bone]):
-            raise PoseError(f"{path} has an invalid entry for bone {bone}")
     return document
 
 
+def _check_bones(bones: Any, *, where: str) -> None:
+    if not isinstance(bones, dict):
+        raise PoseError(f"{where} has no bones")
+    missing = sorted(set(CONTROLS) - set(bones))
+    if missing:
+        raise PoseError(f"{where} is missing bones: {', '.join(missing)}")
+    for bone in CONTROLS:
+        if not _valid_bone(bones[bone]):
+            raise PoseError(f"{where} has an invalid entry for bone {bone}")
+
+
+def _number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # An integer too large for a float.
+        return False
+
+
+def _valid_vector(value: Any, *, nonzero: bool = True) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 3
+        and all(_number(v) for v in value)
+        and (not nonzero or any(v != 0 for v in value))
+    )
+
+
 def _valid_bone(spec: Any) -> bool:
-    def number(value: Any) -> bool:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False
-        try:
-            return math.isfinite(value)
-        except OverflowError:  # An integer too large for a float.
-            return False
-
-    def vector(value: Any) -> bool:
-        return (
-            isinstance(value, list)
-            and len(value) == 3
-            and all(number(v) for v in value)
-            and any(v != 0 for v in value)
-        )
-
     axis = spec.get("reference_axis") if isinstance(spec, dict) else None
     return (
         isinstance(spec, dict)
-        and vector(spec.get("direction"))
-        and vector(spec.get("reference"))
+        and _valid_vector(spec.get("direction"))
+        and _valid_vector(spec.get("reference"))
         and isinstance(axis, str)
         and axis in _AXES
     )
@@ -143,10 +192,12 @@ def apply_pose(
 ) -> dict[str, float]:
     """Pose the rig's FK controls; return each bone's remaining error in degrees.
 
-    Each control is rotated by the difference between where its bone points now
-    and where it should point, repeated until the bones settle. Rigify moves some
-    bones (such as the middle of the spine) through tweak bones rather than
-    rigidly, so a single step is not always exact.
+    Each control starts from its rest rotation and is rotated by the difference
+    between where its bone points and where it should point, repeated until the
+    bones settle. Rigify moves some bones (such as the middle of the spine)
+    through tweak bones rather than rigidly, so a single step is not always
+    exact. Starting from rest matters: from some other poses, the coupled spine
+    controls settle on a wrong twist.
     """
     _check_rig(rig)
     targets = {
@@ -154,6 +205,8 @@ def apply_pose(
         for bone, spec in document["bones"].items()
         if bone in CONTROLS
     }
+    for target in targets.values():
+        _reset_rotation(rig.pose.bones[target.control])
 
     for holder in IK_FK_HOLDERS:
         pose_bone = rig.pose.bones.get(holder)
@@ -200,6 +253,72 @@ _MAX_PASSES = 8
 _TOLERANCE = math.radians(0.05)
 
 
+def apply_animation(
+    rig: bpy.types.Object,
+    document: dict[str, Any],
+    *,
+    start_frame: int,
+    key_step: int,
+    root_motion: bool,
+) -> tuple[list[int], float]:
+    """Key every `key_step`-th scene frame from `start_frame`, and the last one.
+
+    Scene frames take the nearest video frame's pose; frames without a pose are
+    skipped, so Blender interpolates across them. Returns the keyed scene frames
+    and the largest remaining bone error in degrees.
+    """
+    _check_rig(rig)
+    scene = bpy.context.scene
+    scene_fps = scene.render.fps / scene.render.fps_base
+    frames = document["frames"]
+    video_fps = document["fps"]
+    last = round(frames[-1]["time"] * scene_fps)
+    offsets = list(range(0, last + 1, key_step))
+    if offsets[-1] != last:
+        offsets.append(last)
+    scale = _leg_length(rig) / document["leg_length"]
+
+    keyed: list[int] = []
+    worst = 0.0
+    for offset in offsets:
+        index = min(len(frames) - 1, round(offset / scene_fps * video_fps))
+        pose = frames[index]["pose"]
+        if pose is None:
+            continue
+        scene.frame_set(start_frame + offset)
+        if root_motion:
+            _move_root(rig, Vector(pose["root"]) * scale)
+        errors = apply_pose(rig, pose, insert_keyframe=True)
+        worst = max(worst, *errors.values())
+        keyed.append(start_frame + offset)
+
+    if not keyed:
+        raise PoseError("No poses fall on the keyed frames; use a smaller key step")
+    scene.frame_end = max(scene.frame_end, start_frame + last)
+    scene.frame_set(start_frame)
+    return keyed, worst
+
+
+def _leg_length(rig: bpy.types.Object) -> float:
+    bones = rig.data.bones
+    return (
+        sum(bones[f"{name}.{side}"].length for name in LEG_BONES for side in "LR") / 2
+    )
+
+
+def _move_root(rig: bpy.types.Object, offset: Vector) -> None:
+    """Key the root control `offset` from its rest position, in armature space."""
+    pose_bone = rig.pose.bones[ROOT_CONTROL]
+    target = pose_bone.matrix.copy()
+    target.translation = rig.data.bones[ROOT_CONTROL].head_local + offset
+    local = rig.convert_space(
+        pose_bone=pose_bone, matrix=target, from_space="POSE", to_space="LOCAL"
+    )
+    pose_bone.location = local.to_translation()
+    pose_bone.keyframe_insert(data_path="location")
+    bpy.context.view_layer.update()
+
+
 class _Target:
     """Where one pose bone should point, and how to measure where it points now."""
 
@@ -232,9 +351,11 @@ class _Target:
 def _check_rig(rig: bpy.types.Object | None) -> None:
     if rig is None or rig.type != "ARMATURE" or "rig_id" not in rig.data:
         raise PoseError("Select a Rigify-generated rig (not the metarig) first")
-    names = {control for control, _ in CONTROLS.values()} | {
-        name for _, span in CONTROLS.values() if span for name in span
-    }
+    names = (
+        {control for control, _ in CONTROLS.values()}
+        | {name for _, span in CONTROLS.values() if span for name in span}
+        | {f"{name}.{side}" for name in LEG_BONES for side in "LR"}
+    )
     missing = sorted(name for name in names if name not in rig.pose.bones)
     if missing:
         raise PoseError(
@@ -270,6 +391,12 @@ def _set_rotation(
         pose_bone.rotation_axis_angle = (angle, *axis)
     else:
         pose_bone.rotation_euler = quaternion.to_euler(mode, pose_bone.rotation_euler)
+
+
+def _reset_rotation(pose_bone: bpy.types.PoseBone) -> None:
+    pose_bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+    pose_bone.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
+    pose_bone.rotation_euler = (0.0, 0.0, 0.0)
 
 
 def _rotation_path(pose_bone: bpy.types.PoseBone) -> str:
@@ -331,15 +458,69 @@ class IMPORT_OT_manikin_pose(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
+class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
+    """Key a manikin animation on the selected Rigify rig from the current frame"""
+
+    bl_idname = "import_anim.manikin_animation"
+    bl_label = "Import manikin animation"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".json"
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})  # type: ignore
+    key_step: IntProperty(  # type: ignore
+        name="Key every N frames",
+        description="Scene frames between keys; Blender interpolates between them",
+        default=4,
+        min=1,
+    )
+    root_motion: BoolProperty(  # type: ignore
+        name="Root motion",
+        description=(
+            "Move the torso control as the subject moved, scaled to the rig's "
+            "leg length. Assumes the camera did not move"
+        ),
+        default=True,
+    )
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        try:
+            document = load_animation_file(Path(self.filepath))
+            keyed, worst = apply_animation(
+                context.active_object,
+                document,
+                start_frame=context.scene.frame_current,
+                key_step=self.key_step,
+                root_motion=self.root_motion,
+            )
+        except PoseError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report(
+            {"INFO"},
+            f"Keyed {len(keyed)} poses on frames {keyed[0]}-{keyed[-1]}; "
+            f"largest remaining error {worst:.1f}°",
+        )
+        return {"FINISHED"}
+
+
+_OPERATORS = (
+    (IMPORT_OT_manikin_pose, "manikin pose (.json)"),
+    (IMPORT_OT_manikin_animation, "manikin animation (.json)"),
+)
+
+
 def _menu(self: bpy.types.Menu, _: bpy.types.Context) -> None:
-    self.layout.operator(IMPORT_OT_manikin_pose.bl_idname, text="manikin pose (.json)")
+    for operator, text in _OPERATORS:
+        self.layout.operator(operator.bl_idname, text=text)
 
 
 def register() -> None:
-    bpy.utils.register_class(IMPORT_OT_manikin_pose)
+    for operator, _ in _OPERATORS:
+        bpy.utils.register_class(operator)
     bpy.types.TOPBAR_MT_file_import.append(_menu)
 
 
 def unregister() -> None:
     bpy.types.TOPBAR_MT_file_import.remove(_menu)
-    bpy.utils.unregister_class(IMPORT_OT_manikin_pose)
+    for operator, _ in reversed(_OPERATORS):
+        bpy.utils.unregister_class(operator)

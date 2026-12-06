@@ -194,7 +194,9 @@ def create_app(
         assert tasks is not None, "the app's lifespan has not started"
 
         discard_job()  # A failed job, kept until now to report its error.
-        staging = await anyio.to_thread.run_sync(make_staging_dir, out_dir)
+        # Called directly so the new job is claimed before any await; a
+        # concurrent upload then sees it as busy.
+        staging = make_staging_dir(out_dir)
         if isinstance(staging, SaveError):
             return _error(500, staging.message)
         new = job = AnimationJob(staging)

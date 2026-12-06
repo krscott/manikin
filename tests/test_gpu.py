@@ -1,20 +1,25 @@
 """Manual tests that run SAM 3D Body on the GPU. Run with `just test-gpu`.
 
 They need the model weights (see 'Model weights' in the README) and a CUDA GPU.
-Set MANIKIN_UPDATE_FIXTURES=1 to rewrite tests/data/kungfu.pose.json instead of
-comparing against it.
+Set MANIKIN_UPDATE_FIXTURES=1 to rewrite tests/data/kungfu.pose.json and
+tests/data/kettlebell.animation.json instead of comparing against them.
 """
 
 import json
 import math
 import os
+import shutil
+import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
 
 from manikin import __version__
+from manikin.animation import Animation, animation_file
+from manikin.animation_job import AnimationJob, Ready, process_clip
 from manikin.config import defaults
 from manikin.photo import Photo, decode_photo
 from manikin.pose import SKELETON, Bone, EstimateError, Joint, Pose, pose_file
@@ -24,6 +29,8 @@ pytestmark = pytest.mark.gpu
 
 DATA = Path(__file__).parent / "data"
 FIXTURE = DATA / "kungfu.pose.json"
+VIDEO = DATA / "kettlebell.mp4"
+ANIMATION_FIXTURE = DATA / "kettlebell.animation.json"
 
 
 @pytest.fixture(scope="module")
@@ -109,3 +116,55 @@ def test_idle_unload_frees_gpu_memory(model_dir: Path) -> None:
     assert idle.unload_if_idle()
     assert not idle.loaded
     assert torch.cuda.memory_allocated() < baseline + 1e8
+
+
+@pytest.fixture(scope="module")
+def kettlebell(
+    backend: SamBackend, tmp_path_factory: pytest.TempPathFactory
+) -> Animation:
+    job = AnimationJob(tmp_path_factory.mktemp("job"))
+    shutil.copy(VIDEO, job.source)
+    process_clip(job, backend, start=0, end=60, clock=time.monotonic)
+    assert isinstance(job.state, Ready), job.state
+    return job.state.animation
+
+
+def test_animation_matches_fixture(kettlebell: Animation) -> None:
+    document = animation_file(
+        kettlebell, backend=BACKEND_NAME, manikin_version=__version__
+    )
+    if os.environ.get("MANIKIN_UPDATE_FIXTURES") == "1":
+        ANIMATION_FIXTURE.write_text(json.dumps(document, separators=(",", ":")))
+    expected = json.loads(ANIMATION_FIXTURE.read_text())
+    assert len(document["frames"]) == len(expected["frames"])
+    for index, (got, want) in enumerate(zip(document["frames"], expected["frames"])):
+        assert (got["pose"] is None) == (want["pose"] is None), index
+        if want["pose"] is not None:
+            _assert_pose_close(got["pose"], want["pose"], where=f"frame {index}")
+
+
+def _assert_pose_close(got: dict[str, Any], want: dict[str, Any], where: str) -> None:
+    assert math.dist(got["root"], want["root"]) < 0.05, where
+    for bone, spec in want["bones"].items():
+        for key in ("direction", "reference"):
+            angle = _angle(got["bones"][bone][key], spec[key])
+            assert angle < 3.0, f"{where}: {bone} {key} moved {angle:.1f}°"
+
+
+def test_kettlebell_overhead_and_lunges(kettlebell: Animation) -> None:
+    """Sanity checks a person can verify by watching the video."""
+    poses = [pose for pose in kettlebell.frames if pose is not None]
+    assert len(poses) == len(kettlebell.frames)
+    # The kettlebell goes overhead: a wrist above the top of the head.
+    overhead = [
+        max(pose.joints[Joint.WRIST_L][2], pose.joints[Joint.WRIST_R][2])
+        - pose.joints[Joint.HEAD_TOP][2]
+        for pose in poses
+    ]
+    assert max(overhead) > 0.0 and min(overhead) < -0.5
+    # Lunges: one knee drops well below the other.
+    knees = [
+        abs(pose.joints[Joint.KNEE_L][2] - pose.joints[Joint.KNEE_R][2])
+        for pose in poses
+    ]
+    assert max(knees) > 0.2

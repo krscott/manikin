@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from manikin.animation import ANIMATION_FORMAT, ANIMATION_FORMAT_VERSION
 from manikin.pose import POSE_FORMAT, POSE_FORMAT_VERSION
 
 ADDON = Path(__file__).parent.parent / "manikin" / "blender" / "manikin_rigify.py"
@@ -22,6 +23,8 @@ def addon_constant(name: str) -> object:
 def test_addon_reads_the_current_pose_format() -> None:
     assert addon_constant("POSE_FORMAT") == POSE_FORMAT
     assert addon_constant("POSE_FORMAT_VERSION") == POSE_FORMAT_VERSION
+    assert addon_constant("ANIMATION_FORMAT") == ANIMATION_FORMAT
+    assert addon_constant("ANIMATION_FORMAT_VERSION") == ANIMATION_FORMAT_VERSION
 
 
 def test_blender_script_command(tmp_path: Path) -> None:

@@ -179,3 +179,59 @@ section[hidden],
 #accept-error:empty {
   display: none;
 }
+
+.stack {
+  position: relative;
+}
+
+.stack video:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.stack video:not([hidden]) + #overlay {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+
+#trim-video {
+  width: 100%;
+  max-height: 60vh;
+}
+
+progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.scrubber {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.scrubber[hidden] {
+  display: none;
+}
+
+.scrubber .button {
+  padding: 8px 16px;
+}
+
+.scrubber input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+#frame-label {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+#trim-error:empty {
+  display: none;
+}
