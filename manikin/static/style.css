@@ -235,3 +235,21 @@ progress {
 #trim-error:empty {
   display: none;
 }
+
+.status {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.status[hidden] {
+  display: none;
+}
+
+.status p {
+  margin: 0;
+}

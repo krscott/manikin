@@ -138,9 +138,9 @@ def test_animation_matches_fixture(kettlebell: Animation) -> None:
     expected = json.loads(ANIMATION_FIXTURE.read_text())
     assert len(document["frames"]) == len(expected["frames"])
     for index, (got, want) in enumerate(zip(document["frames"], expected["frames"])):
-        assert (got["pose"] is None) == (want["pose"] is None), index
-        if want["pose"] is not None:
-            _assert_pose_close(got["pose"], want["pose"], where=f"frame {index}")
+        assert (got is None) == (want is None), index
+        if want is not None:
+            _assert_pose_close(got, want, where=f"frame {index}")
 
 
 def _assert_pose_close(got: dict[str, Any], want: dict[str, Any], where: str) -> None:

@@ -1,9 +1,9 @@
 """Runs inside headless Blender for tests/test_blender.py.
 
 Usage: blender -b --factory-startup --python blender_driver.py -- ADDON KIND FILE OUT
-Generates a rig from Rigify's human metarig, applies FILE (a pose or animation,
-per KIND) through the add-on's import operator, and writes measurements to OUT
-as JSON.
+Generates a rig from Rigify's human metarig, applies FILE through the add-on's
+import operator, and writes measurements to OUT as JSON. KIND is `pose`,
+`animation`, or `spin` (FILE's animation turned a full circle).
 """
 
 import importlib.util
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import bpy
+from mathutils import Matrix, Vector
 
 
 def main() -> None:
@@ -33,8 +34,10 @@ def main() -> None:
 
     if kind == "pose":
         result = pose(addon, rig, file_path)
-    else:
+    elif kind == "animation":
         result = animation(addon, rig, file_path)
+    else:
+        result = spin(addon, rig, file_path, out_path.with_suffix(".spin.json"))
     out_path.write_text(json.dumps(result))
 
 
@@ -57,37 +60,72 @@ def pose(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
 def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
     scene = bpy.context.scene
     scene.render.fps = 24
-    scene.frame_set(10)
-    result = bpy.ops.import_anim.manikin_animation(
-        filepath=str(path), key_step=4, root_motion=True
-    )
+    # Importing again at the same frame replaces the first import's keys.
+    for key_step in (2, 4):
+        scene.frame_set(10)
+        result = bpy.ops.import_anim.manikin_animation(
+            filepath=str(path), key_step=key_step, root_motion=True
+        )
     document = addon.load_animation_file(path)
     frames = document["frames"]
     scale = addon._leg_length(rig) / document["leg_length"]
 
     # Measure every keyed frame after Blender evaluates the keys, keeping each
-    # bone's worst error; and the root at the last keyed frame.
+    # bone's worst error and the hips' worst distance from where `root` puts them.
     keyed = keyed_frames(rig)
     worst: dict[str, dict[str, float]] = {}
+    rest_hips = addon._hips(rig.data.bones, "head_local")
+    root_error = 0.0
     for frame in keyed:
         scene.frame_set(frame)
         index = min(len(frames) - 1, round((frame - 10) / 24 * document["fps"]))
-        expected = frames[index]["pose"]
+        expected = frames[index]
         for bone, error in errors(addon, rig, expected["bones"]).items():
             previous = worst.setdefault(bone, error)
             for key, value in error.items():
                 previous[key] = max(previous[key], value)
-    torso = rig.pose.bones[addon.ROOT_CONTROL]
-    moved = torso.head - rig.data.bones[addon.ROOT_CONTROL].head_local
+        hips = addon._hips(rig.pose.bones, "head") - rest_hips
+        root_error = max(root_error, (hips - Vector(expected["root"]) * scale).length)
     return {
         "operator": sorted(result),
         "keyed": keyed,
         "frame_end": scene.frame_end,
-        "last_time": frames[-1]["time"],
-        "root": list(moved),
-        "expected_root": [v * scale for v in expected["root"]],
+        "last_time": (len(frames) - 1) / document["fps"],
+        "root_error": root_error,
         "errors": worst,
     }
+
+
+def spin(addon: Any, rig: Any, path: Path, spun: Path) -> dict[str, Any]:
+    """Turn every pose about +Z, a full circle over the clip, and import it.
+
+    Returns the largest change in the pelvis's facing between scene frames.
+    """
+    document = json.loads(path.read_text())
+    count = len(document["frames"])
+    for index, pose in enumerate(document["frames"]):
+        if pose is None:
+            continue
+        turn = Matrix.Rotation(2 * math.pi * index / (count - 1), 3, "Z")
+        for spec in pose["bones"].values():
+            for key in ("direction", "reference"):
+                spec[key] = list(turn @ Vector(spec[key]))
+    spun.write_text(json.dumps(document))
+
+    scene = bpy.context.scene
+    scene.render.fps = 24
+    scene.frame_set(1)
+    bpy.ops.import_anim.manikin_animation(filepath=str(spun), key_step=4)
+    torso = rig.pose.bones[addon.ROOT_CONTROL]
+    rest = rig.data.bones[addon.ROOT_CONTROL].matrix_local.to_3x3()
+    facings = []
+    for frame in range(1, max(keyed_frames(rig)) + 1):
+        scene.frame_set(frame)
+        turn = torso.matrix.to_3x3() @ rest.inverted()
+        forward = turn @ Vector((0, -1, 0))
+        facings.append(math.degrees(math.atan2(forward.x, -forward.y)))
+    steps = [abs((b - a + 180) % 360 - 180) for a, b in zip(facings, facings[1:])]
+    return {"largest_step": max(steps), "total": sum(steps)}
 
 
 def keyed_frames(rig: Any) -> list[int]:

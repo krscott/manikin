@@ -89,7 +89,7 @@ def blender_script(args: argparse.Namespace) -> int:
     print(f"Wrote {target}")
     print(
         "Install it in Blender: Edit > Preferences > Add-ons > Install from Disk, "
-        "then use File > Import > manikin pose (.json)."
+        "then use File > Import > manikin pose (.json) or manikin animation (.json)."
     )
     return 0
 
@@ -117,7 +117,10 @@ def _listen(config: Config) -> Listen | None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manikin",
-        description="Capture a pose from a phone photo for a Blender Rigify rig.",
+        description=(
+            "Capture poses and animations from phone photos and videos for "
+            "Blender Rigify rigs."
+        ),
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=__version__)

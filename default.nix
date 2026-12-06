@@ -63,7 +63,7 @@ buildPythonPackage {
 
   meta = {
     mainProgram = "manikin";
-    description = "Capture a pose from a phone photo for a Blender Rigify rig";
+    description = "Capture poses and animations from phone photos and videos for Blender Rigify rigs";
     license = lib.licenses.agpl3Plus;
   };
 }

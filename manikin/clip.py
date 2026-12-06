@@ -36,7 +36,10 @@ def trim_clip(source: Path, out: Path, *, start: float, end: float) -> ClipError
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return ClipError("ffmpeg is not on PATH; manikin needs it to read videos")
-    scale = (
+    filters = (
+        # A filter rather than -fpsmax, which keeps the first few frames at the
+        # source's spacing; this keeps each frame near its time.
+        f"fps=fps='min(source_fps,{MAX_FPS})',"
         f"scale=w='min({MAX_SIZE},iw)':h='min({MAX_SIZE},ih)'"
         ":force_original_aspect_ratio=decrease:force_divisible_by=2"
     )
@@ -48,20 +51,15 @@ def trim_clip(source: Path, out: Path, *, start: float, end: float) -> ClipError
         "error",
         "-ss",
         f"{start:.3f}",
-        "-t",
-        f"{end - start:.3f}",
         "-i",
         str(source),
+        # After -i, so it limits the output: exactly the span's frames.
+        "-t",
+        f"{end - start:.3f}",
         "-map",
         "0:v:0",
-        "-map",
-        "0:a:0?",
         "-vf",
-        scale,
-        "-fpsmax",
-        str(MAX_FPS),
-        "-fps_mode",
-        "cfr",
+        filters,
         "-c:v",
         "libx264",
         "-preset",
@@ -70,8 +68,6 @@ def trim_clip(source: Path, out: Path, *, start: float, end: float) -> ClipError
         "20",
         "-pix_fmt",
         "yuv420p",
-        "-c:a",
-        "aac",
         "-movflags",
         "+faststart",
         "-y",

@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 from conftest import make_video
@@ -12,8 +13,24 @@ def test_trim_caps_fps_and_keeps_the_span(video: Path, tmp_path: Path) -> None:
     assert isinstance(info, ClipInfo)
     assert info.fps == 30
     frames = list(read_frames(out))
-    assert 30 <= len(frames) <= 32
+    assert len(frames) == 30
     assert frames[0].shape == (48, 64, 3)
+
+
+def test_trim_keeps_each_frame_at_its_time(tmp_path: Path) -> None:
+    # Each 60 fps source frame's brightness is its frame number.
+    numbered = tmp_path / "numbered.mp4"
+    command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi"]
+    command += ["-i", "color=gray:size=64x48:rate=60:duration=3"]
+    command += ["-vf", "geq=lum='16+N':cb=128:cr=128", "-c:v", "libx264", "-qp", "0"]
+    subprocess.run([*command, str(numbered)], check=True)
+    out = tmp_path / "clip.mp4"
+    assert trim_clip(numbered, out, start=1.0, end=2.0) is None
+    # Undo the limited-range conversion to RGB to read the number back.
+    sources = [round(frame.mean() * 219 / 255) for frame in read_frames(out)]
+    expected = [60 + 2 * i for i in range(30)]
+    assert len(sources) == len(expected)
+    assert max(abs(a - b) for a, b in zip(sources, expected)) <= 1, sources
 
 
 def test_trim_applies_rotation(tmp_path: Path) -> None:

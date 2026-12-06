@@ -5,6 +5,7 @@ import logging
 import math
 import secrets
 import shutil
+import threading
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
@@ -27,7 +28,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from manikin import __version__
 from manikin import animation as anim
-from manikin.animation_job import AnimationJob, Failed, Ready, process_clip
+from manikin.animation_job import (
+    AnimationJob,
+    Failed,
+    Ready,
+    Saving,
+    Trimming,
+    process_clip,
+)
 from manikin.clip import MAX_CLIP_SECONDS
 from manikin.photo import Photo, PhotoError, decode_photo
 from manikin.pose import (
@@ -52,6 +60,9 @@ STATIC_DIR = Path(str(files("manikin") / "static"))
 MAX_PHOTO_BYTES = 50 * 1024 * 1024
 MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
 PENDING_TTL = 30 * 60.0
+# A finished video is on disk and took minutes to estimate, so it waits longer.
+# It blocks new videos meanwhile; the start page offers to view or dismiss it.
+ANIMATION_TTL = 24 * 60 * 60.0
 HOUSEKEEPING_INTERVAL = 30.0
 MISSING_POSE = (
     "This pose is no longer waiting: it was already saved, or it expired. "
@@ -89,11 +100,11 @@ def create_app(
     tasks: TaskGroup | None = None
 
     def expire_pending() -> None:
-        cutoff = clock() - PENDING_TTL
-        for key in [k for k, p in pending.items() if p.created < cutoff]:
+        now = clock()
+        for key in [k for k, p in pending.items() if p.created < now - PENDING_TTL]:
             del pending[key]
         if job is not None and isinstance(job.state, Ready):
-            if job.state.finished < cutoff:
+            if job.state.finished < now - ANIMATION_TTL:
                 discard_job()
 
     def discard_job() -> None:
@@ -200,7 +211,12 @@ def create_app(
         if isinstance(staging, SaveError):
             return _error(500, staging.message)
         new = job = AnimationJob(staging)
-        received = await _receive_video(request, new.source)
+        try:
+            received = await _receive_video(request, new.source, new.cancelled)
+        except BaseException:
+            if job is new:  # Don't leave the slot taken by a dead upload.
+                discard_job()
+            raise
         if job is not new:  # Retaken while uploading.
             return _error(404, MISSING_ANIMATION)
         if received is not None:
@@ -208,6 +224,7 @@ def create_app(
             return received
 
         start, end = span
+        new.state = Trimming()  # The upload is done; report the next step.
 
         async def run() -> None:
             await anyio.to_thread.run_sync(
@@ -249,13 +266,17 @@ def create_app(
         found = current_job(request)
         if found is None or not isinstance(found.state, Ready):
             return _error(404, MISSING_ANIMATION)
+        ready = found.state
         name = await _read_name(request)
         if isinstance(name, Response):
             return name
-        if job is not found:  # Accepted or retaken while reading the request.
+        if job is not found or found.state is not ready:
+            # Accepted or retaken while reading the request.
             return _error(404, MISSING_ANIMATION)
-        animation = found.state.animation
-        job = None  # So a repeated Accept cannot save it twice.
+        animation = ready.animation
+        # Not Ready, so a repeated Accept can't save it twice, and still the
+        # job, so a new video waits.
+        found.state = Saving(ready=ready)
 
         def save() -> Path | SaveError:
             document = anim.animation_file(
@@ -272,12 +293,14 @@ def create_app(
         try:
             saved = await anyio.to_thread.run_sync(save)
         except BaseException:
-            job = job or found  # Keep it so Accept can be retried.
+            found.state = ready  # Keep it so Accept can be retried.
             raise
         if isinstance(saved, SaveError):
-            job = job or found
+            found.state = ready
             log.error("%s", saved.message)
             return _error(500, saved.message)
+        if job is found:
+            job = None
         log.info("Saved animation to %s", saved)
         return JSONResponse({"saved": saved.name})
 
@@ -386,12 +409,16 @@ def _span(start: str | None, end: str | None) -> tuple[float, float] | str:
     return span
 
 
-async def _receive_video(request: Request, path: Path) -> Response | None:
+async def _receive_video(
+    request: Request, path: Path, cancelled: threading.Event
+) -> Response | None:
     """Stream the request body to `path`; return an error response on failure."""
     size = 0
     try:
         async with await anyio.open_file(path, "wb") as f:
             async for chunk in request.stream():
+                if cancelled.is_set():
+                    return _error(404, MISSING_ANIMATION)
                 size += len(chunk)
                 if size > MAX_VIDEO_BYTES:
                     return _error(413, "The video is larger than 2 GB")

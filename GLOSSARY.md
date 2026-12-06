@@ -18,7 +18,7 @@ The **Poses** estimated from a **Clip**, each at its time in the clip.
 _Avoid_: clip, sequence, mocap
 
 **Backend**:
-The pose estimation model that turns a photo into a pose.
+The pose estimation model that turns a photo, or a frame of a **Clip**, into a pose.
 _Avoid_: estimator, detector, model (when meaning the whole backend)
 
 **Preview**:

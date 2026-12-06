@@ -63,8 +63,23 @@ def test_motion_is_relative_to_the_first_pose(standing: Pose) -> None:
     # The pelvis's forward (-Y) turned 90° toward +X.
     assert end.bones[Bone.PELVIS].reference == pytest.approx((1, 0, 0), abs=1e-9)
     assert end.bones[Bone.PELVIS].direction == pytest.approx((0, 0, 1))
-    # Joints move with the root.
-    assert end.joints[Joint.PELVIS] == pytest.approx(end.root)
+    # Joints move with the root, with the ground at z = 0.
+    assert end.joints[Joint.PELVIS][:2] == pytest.approx(end.root[:2])
+    assert end.joints[Joint.PELVIS][2] == pytest.approx(1.0)
+
+
+def test_turning_in_place_keeps_the_root_still(standing: Pose) -> None:
+    # The hips' midpoint is 10 cm in front of the pelvis joint.
+    joints = dict(standing.joints)
+    for hip in (Joint.HIP_L, Joint.HIP_R):
+        x, _, z = joints[hip]
+        joints[hip] = (x, -0.1, z)
+    first = replace(standing, joints=joints)
+    # Turned 90° about the hips: the pelvis joint swings 10 cm each way.
+    later = turned(first, math.radians(90), (-0.1, 2.9, 1.0))
+    _, end = animated_poses(Animation(fps=30, frames=[first, later]))
+    assert end is not None
+    assert end.root[:2] == pytest.approx((0, 0), abs=1e-9)
 
 
 def test_a_crouched_start_stays_on_the_ground(standing: Pose, crouched: Pose) -> None:
@@ -74,6 +89,8 @@ def test_a_crouched_start_stays_on_the_ground(standing: Pose, crouched: Pose) ->
     # Measured from standing height, not from the first pose.
     assert start.root[2] == pytest.approx(-0.4, abs=0.01)
     assert up.root[2] == pytest.approx(0, abs=0.01)
+    # Previews put the ground at z = 0.
+    assert min(p[2] for p in start.joints.values()) == pytest.approx(0)
 
 
 def test_animation_file(standing: Pose) -> None:
@@ -82,9 +99,9 @@ def test_animation_file(standing: Pose) -> None:
     assert document["format"] == ANIMATION_FORMAT
     assert document["fps"] == 30
     frames = document["frames"]
-    assert [f["time"] for f in frames] == [0, 0.0333, 0.0667]
-    assert frames[1]["pose"] is None
-    pose = frames[2]["pose"]
+    assert len(frames) == 3
+    assert frames[1] is None
+    pose = frames[2]
     assert pose["root"] == pytest.approx([0, 0, 0], abs=1e-4)
     assert set(pose["bones"]["thigh.L"]) == {"direction", "reference", "reference_axis"}
     assert document["leg_length"] == pytest.approx(leg_length(animation), abs=1e-4)

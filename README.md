@@ -71,7 +71,9 @@ For an animation:
    a while over a slow connection.
 3. manikin trims the video and estimates every frame, up to 30 per second
    (about 0.15 s per frame on an RTX 4080 SUPER). This continues if the page is
-   closed; reopening the page picks it up again.
+   closed or you tap **Back** to take photos meanwhile; the start page then
+   offers to view it. A finished video waits 24 hours for Accept or Retake,
+   and restarting manikin discards it.
 4. Check the preview: step through the frames with the slider or **Play**, in
    the video or the 3D view. Then **Accept** or **Retake** the whole animation.
 
@@ -99,15 +101,22 @@ saved `animation.json`. It keys the first pose on the current frame and later
 poses at the scene's frame rate, extending the scene's end frame if needed:
 
 - **Key every N frames** (default 4): how many scene frames apart to key.
-  Blender interpolates between keys. Re-import with a different value to
-  change the density; the video does not need to be captured again.
-- **Root motion** (default on): turn the character as the subject turned, and
-  move the `torso` control as the subject moved, scaled from the subject's leg
-  length to the rig's. When off, the torso control's position is left alone,
-  but the character still turns.
+  Blender interpolates between keys. Importing again at the same frame
+  replaces the earlier import's keys, so you can change the density without
+  capturing the video again.
+- **Root motion** (default on): move the `torso` control so the hips move as
+  the subject's did, scaled from the subject's leg length to the rig's. It moves relative to the
+  rig's `root` control, so place the character with `root`. When off, the
+  torso control's position is left alone. The character turns as the subject
+  turned either way.
+
+For blocking, select the keys and set their interpolation to Constant
+(<kbd>T</kbd> in the Dope Sheet) to see the poses as held keys.
 
 The saved `clip.mp4` can be loaded as a reference, such as a camera background,
-starting on the same frame.
+starting on the same frame. A reference clip plays one video frame per scene
+frame, so set the scene's frame rate to the animation's `fps` to keep it in
+step with the keys; the importer warns when they differ.
 
 ## Configuration
 
@@ -117,11 +126,11 @@ manikin reads `$XDG_CONFIG_HOME/manikin/config.toml` (usually
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `out_dir` | `~/manikin/poses` | Where accepted poses are saved |
+| `out_dir` | `~/manikin/poses` | Where accepted poses and animations are saved |
 | `host` | tailnet IPv4 | Address to listen on and use in the URL |
 | `port` | `8471` | Port to listen on |
 | `model_dir` | `$XDG_DATA_HOME/manikin/models/sam-3d-body-vith` | SAM 3D Body weights |
-| `model_idle_timeout` | `600` | Seconds without photos before unloading the model |
+| `model_idle_timeout` | `600` | Seconds without photos or videos before unloading the model |
 
 ```toml
 out_dir = "~/blender/poses"
@@ -173,8 +182,8 @@ Each accepted animation is a directory with the same naming:
 
 - `clip.mp4`: the trimmed video, upright, at most 1920 pixels on its longer
   side and 30 frames per second.
-- `animation.json`: one entry per frame of `clip.mp4`, with its `time` in
-  seconds and a `pose`, or `null` where no person was found.
+- `animation.json`: the clip's `fps`, and one entry in `frames` per frame of
+  `clip.mp4`: a pose, or `null` where no person was found.
 
 `pose.json` uses character space: the axes of a Blender character at rest,
 facing -Y with +Z up and +X on the subject's left. The subject's left maps to
@@ -191,8 +200,8 @@ incompatibly.
 
 An animation's poses use the same `bones`, but keep the subject's turns
 relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
-same axes, is how far the hips are from standing: X and Y from where the pelvis
-was in the first pose, and Z from the subject's standing hip height above the
+same axes, is how far the midpoint of the hip joints is from standing: X and Y
+from where it was in the first pose, and Z from the subject's standing hip height above the
 ground. A clip that starts crouched therefore stays on the ground. manikin finds
 the ground from the lowest foot points over the clip. `leg_length` is the
 subject's hip-to-ankle length in meters, for scaling `root` to a rig. All of

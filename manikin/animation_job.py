@@ -37,12 +37,19 @@ class Ready:
     finished: float
 
 
+@dataclass(frozen=True, kw_only=True)
+class Saving:
+    """Accepted and being written; `ready` is restored if saving fails."""
+
+    ready: Ready
+
+
 @dataclass(frozen=True)
 class Failed:
     message: str
 
 
-type JobState = Uploading | Trimming | Estimating | Ready | Failed
+type JobState = Uploading | Trimming | Estimating | Ready | Saving | Failed
 
 
 class AnimationJob:
@@ -82,6 +89,7 @@ _STATE_NAMES: dict[type, str] = {
     Trimming: "trimming",
     Estimating: "estimating",
     Ready: "ready",
+    Saving: "saving",
     Failed: "failed",
 }
 

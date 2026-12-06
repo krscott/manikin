@@ -25,7 +25,7 @@ from typing import Any
 import bpy
 from bpy.props import BoolProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 bl_info = {
     "name": "manikin pose importer",
@@ -42,7 +42,8 @@ POSE_FORMAT_VERSION = 1
 ANIMATION_FORMAT = "manikin-animation"
 ANIMATION_FORMAT_VERSION = 1
 
-# Control moved by an animation's root motion.
+# Control moved by an animation's root motion, which places the hips: the
+# midpoint of the thighs' heads.
 ROOT_CONTROL = "torso"
 # Bones whose lengths give the rig's leg length, per side.
 LEG_BONES = ("ORG-thigh", "ORG-shin")
@@ -112,19 +113,16 @@ def load_animation_file(path: Path) -> dict[str, Any]:
     frames = document.get("frames")
     if not isinstance(frames, list) or not frames:
         raise PoseError(f"{path} has no frames")
-    for index, frame in enumerate(frames):
-        where = f"{path}, frame {index}"
-        if not isinstance(frame, dict) or not _number(frame.get("time")):
-            raise PoseError(f"{where} is invalid")
-        pose = frame.get("pose")
+    for index, pose in enumerate(frames):
         if pose is None:
             continue
+        where = f"{path}, frame {index}"
         if not isinstance(pose, dict) or not _valid_vector(
             pose.get("root"), nonzero=False
         ):
             raise PoseError(f"{where} has an invalid root")
         _check_bones(pose.get("bones"), where=where)
-    if all(frame["pose"] is None for frame in frames):
+    if all(pose is None for pose in frames):
         raise PoseError(f"{path} has no poses")
     return document
 
@@ -197,7 +195,8 @@ def apply_pose(
     bones settle. Rigify moves some bones (such as the middle of the spine)
     through tweak bones rather than rigidly, so a single step is not always
     exact. Starting from rest matters: from some other poses, the coupled spine
-    controls settle on a wrong twist.
+    controls settle on a wrong twist. The result is then expressed closest to
+    each control's previous rotation, so keys interpolate the short way.
     """
     _check_rig(rig)
     targets = {
@@ -205,8 +204,14 @@ def apply_pose(
         for bone, spec in document["bones"].items()
         if bone in CONTROLS
     }
+    previous = {}
     for target in targets.values():
-        _reset_rotation(rig.pose.bones[target.control])
+        pose_bone = rig.pose.bones[target.control]
+        previous[target.control] = (
+            pose_bone.rotation_quaternion.copy(),
+            pose_bone.rotation_euler.copy(),
+        )
+        _reset_rotation(pose_bone)
 
     for holder in IK_FK_HOLDERS:
         pose_bone = rig.pose.bones.get(holder)
@@ -234,9 +239,10 @@ def apply_pose(
         if worst <= _TOLERANCE:
             break
 
-    if insert_keyframe:
-        for target in ordered:
-            pose_bone = rig.pose.bones[target.control]
+    for target in ordered:
+        pose_bone = rig.pose.bones[target.control]
+        _make_continuous(pose_bone, *previous[target.control])
+        if insert_keyframe:
             pose_bone.keyframe_insert(data_path=_rotation_path(pose_bone))
 
     return {
@@ -264,31 +270,42 @@ def apply_animation(
     """Key every `key_step`-th scene frame from `start_frame`, and the last one.
 
     Scene frames take the nearest video frame's pose; frames without a pose are
-    skipped, so Blender interpolates across them. Returns the keyed scene frames
-    and the largest remaining bone error in degrees.
+    skipped, so Blender interpolates across them. Existing keys on the keyed
+    channels within the span are removed first, so importing again replaces
+    them. Returns the keyed scene frames and the largest remaining bone error in
+    degrees.
     """
     _check_rig(rig)
     scene = bpy.context.scene
     scene_fps = scene.render.fps / scene.render.fps_base
     frames = document["frames"]
     video_fps = document["fps"]
-    last = round(frames[-1]["time"] * scene_fps)
+    last = round((len(frames) - 1) / video_fps * scene_fps)
     offsets = list(range(0, last + 1, key_step))
     if offsets[-1] != last:
         offsets.append(last)
     scale = _leg_length(rig) / document["leg_length"]
 
+    channels = {
+        (control, path)
+        for control, _ in CONTROLS.values()
+        for path in ("rotation_quaternion", "rotation_euler", "rotation_axis_angle")
+    } | {(holder, '["IK_FK"]') for holder in IK_FK_HOLDERS}
+    if root_motion:
+        channels.add((ROOT_CONTROL, "location"))
+    _remove_keys(rig, channels, start_frame, start_frame + last)
+
     keyed: list[int] = []
     worst = 0.0
     for offset in offsets:
         index = min(len(frames) - 1, round(offset / scene_fps * video_fps))
-        pose = frames[index]["pose"]
+        pose = frames[index]
         if pose is None:
             continue
         scene.frame_set(start_frame + offset)
+        errors = apply_pose(rig, pose, insert_keyframe=True)
         if root_motion:
             _move_root(rig, Vector(pose["root"]) * scale)
-        errors = apply_pose(rig, pose, insert_keyframe=True)
         worst = max(worst, *errors.values())
         keyed.append(start_frame + offset)
 
@@ -307,16 +324,67 @@ def _leg_length(rig: bpy.types.Object) -> float:
 
 
 def _move_root(rig: bpy.types.Object, offset: Vector) -> None:
-    """Key the root control `offset` from its rest position, in armature space."""
+    """Key the root control's location so the hips are `offset` from rest.
+
+    Call it after posing: the control is also the pelvis's FK control, whose
+    rotation swings the hips about its pivot. `offset` is in the rig's axes at
+    rest; it moves with the control's parents, such as Rigify's `root`, if the
+    animator has moved them.
+    """
     pose_bone = rig.pose.bones[ROOT_CONTROL]
-    target = pose_bone.matrix.copy()
-    target.translation = rig.data.bones[ROOT_CONTROL].head_local + offset
-    local = rig.convert_space(
-        pose_bone=pose_bone, matrix=target, from_space="POSE", to_space="LOCAL"
+    parent = pose_bone.parent
+    # How the parents have moved the control from rest.
+    carried = (
+        parent.matrix @ parent.bone.matrix_local.inverted()
+        if parent is not None
+        else Matrix.Identity(4)
     )
-    pose_bone.location = local.to_translation()
+    target = carried @ (_hips(rig.data.bones, "head_local") + offset)
+    # Location is in the control's axes at rest, as carried by its parents.
+    axes = (carried @ pose_bone.bone.matrix_local).to_3x3()
+    pose_bone.location += axes.inverted() @ (target - _hips(rig.pose.bones, "head"))
     pose_bone.keyframe_insert(data_path="location")
     bpy.context.view_layer.update()
+
+
+def _hips(bones: Any, head: str) -> Vector:
+    """The midpoint of the thighs' heads, from rest or posed bones."""
+    thigh = LEG_BONES[0]
+    return sum((getattr(bones[f"{thigh}.{side}"], head) for side in "LR"), Vector()) / 2
+
+
+def _remove_keys(
+    rig: bpy.types.Object, channels: set[tuple[str, str]], start: int, end: int
+) -> None:
+    """Remove keys from `start` to `end` on the (bone, property) channels."""
+    action = rig.animation_data.action if rig.animation_data else None
+    if action is None:
+        return
+    paths = {f'pose.bones["{bone}"]{_path_suffix(path)}' for bone, path in channels}
+    for curve in _fcurves(action):
+        if curve.data_path not in paths:
+            continue
+        for point in reversed(list(curve.keyframe_points)):
+            if start - 0.5 <= point.co[0] <= end + 0.5:
+                curve.keyframe_points.remove(point, fast=True)
+        curve.update()
+
+
+def _path_suffix(path: str) -> str:
+    return path if path.startswith("[") else f".{path}"
+
+
+def _fcurves(action: bpy.types.Action) -> list[bpy.types.FCurve]:
+    # Blender 4.4+ keeps F-curves in layered actions' channelbags.
+    if hasattr(action, "layers"):
+        return [
+            curve
+            for layer in action.layers
+            for strip in layer.strips
+            for bag in strip.channelbags
+            for curve in bag.fcurves
+        ]
+    return list(action.fcurves)
 
 
 class _Target:
@@ -351,11 +419,9 @@ class _Target:
 def _check_rig(rig: bpy.types.Object | None) -> None:
     if rig is None or rig.type != "ARMATURE" or "rig_id" not in rig.data:
         raise PoseError("Select a Rigify-generated rig (not the metarig) first")
-    names = (
-        {control for control, _ in CONTROLS.values()}
-        | {name for _, span in CONTROLS.values() if span for name in span}
-        | {f"{name}.{side}" for name in LEG_BONES for side in "LR"}
-    )
+    names = {control for control, _ in CONTROLS.values()} | {
+        name for _, span in CONTROLS.values() if span for name in span
+    }
     missing = sorted(name for name in names if name not in rig.pose.bones)
     if missing:
         raise PoseError(
@@ -391,6 +457,19 @@ def _set_rotation(
         pose_bone.rotation_axis_angle = (angle, *axis)
     else:
         pose_bone.rotation_euler = quaternion.to_euler(mode, pose_bone.rotation_euler)
+
+
+def _make_continuous(
+    pose_bone: bpy.types.PoseBone, quaternion: Quaternion, euler: Euler
+) -> None:
+    """Express the rotation closest to the previous one, without changing it."""
+    mode = pose_bone.rotation_mode
+    if mode == "QUATERNION":
+        if pose_bone.rotation_quaternion.dot(quaternion) < 0:
+            pose_bone.rotation_quaternion = -pose_bone.rotation_quaternion
+    elif mode != "AXIS_ANGLE":
+        rotation = pose_bone.rotation_euler.to_matrix()
+        pose_bone.rotation_euler = rotation.to_euler(mode, euler)
 
 
 def _reset_rotation(pose_bone: bpy.types.PoseBone) -> None:
@@ -500,6 +579,16 @@ class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
             f"Keyed {len(keyed)} poses on frames {keyed[0]}-{keyed[-1]}; "
             f"largest remaining error {worst:.1f}°",
         )
+        render = context.scene.render
+        scene_fps = render.fps / render.fps_base
+        if abs(scene_fps - document["fps"]) > 0.01:
+            self.report(
+                {"WARNING"},
+                f"The scene runs at {scene_fps:g} fps and the clip at "
+                f"{document['fps']:g} fps. The keys follow the clip's timing, but "
+                "clip.mp4 used as a reference plays one frame per scene frame; set "
+                "the scene to the clip's frame rate to keep them in step.",
+            )
         return {"FINISHED"}
 
 

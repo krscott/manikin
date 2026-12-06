@@ -1,9 +1,10 @@
 # Animations as timed bone directions, with root motion from a static camera
 
 An animation is saved as `animation.json`: the same character-space bone
-directions and twist references as `pose.json`, one entry per video frame with
-its time, plus root yaw and translation. The Blender add-on keys these on the
-rig's FK controls and `torso`, as it does for a single pose.
+directions and twist references as `pose.json`, one entry per video frame, plus
+the root's translation. The subject's turns are kept in the bone directions.
+The Blender add-on keys these on the rig's FK controls and `torso`, as it does
+for a single pose.
 
 BVH is the usual format for motion capture, but the reasons ADR 0002 rejected it
 for a pose apply equally to each frame of an animation: Blender cannot retarget

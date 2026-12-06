@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 from manikin.pose import EstimateError, NoPerson, Pose
 from manikin.saved_pose import STAGING_PREFIX
-from manikin.server import MAX_PHOTO_BYTES, PENDING_TTL, create_app
+from manikin.server import ANIMATION_TTL, MAX_PHOTO_BYTES, PENDING_TTL, create_app
 
 type Result = Pose | NoPerson | EstimateError
 
@@ -207,7 +207,7 @@ def test_video_preview_then_accept(
 
         preview = c.get(f"/api/animations/{created['id']}/preview").json()
         assert preview["fps"] == 30
-        assert 30 <= len(preview["frames"]) <= 32
+        assert len(preview["frames"]) == 30
         assert preview["frames"][1] is None
         assert preview["warnings"][0].startswith("No person found in")
         clip = c.get(f"/api/animations/{created['id']}/clip.mp4")
@@ -220,7 +220,7 @@ def test_video_preview_then_accept(
         saved = tmp_path / "20261121-120000-hop"
         assert sorted(p.name for p in saved.iterdir()) == ["animation.json", "clip.mp4"]
         document = json.loads((saved / "animation.json").read_text())
-        assert document["frames"][1]["pose"] is None
+        assert document["frames"][1] is None
         assert staging_dirs(tmp_path) == []
 
         again = c.post(f"/api/animations/{created['id']}/accept", json={})
@@ -242,13 +242,33 @@ def test_one_video_at_a_time(
         assert upload_video(c, video)["status"] == 200
 
 
+def test_failed_video_save_keeps_it_ready(
+    tmp_path: Path, sample_pose: Pose, video: Path, clock: Clock
+) -> None:
+    with client(FakeBackend(sample_pose), tmp_path, clock) as c:
+        created = upload_video(c, video)
+        wait_for_job(c, created["id"])
+        tmp_path.chmod(0o500)  # Saving renames into out_dir, which now fails.
+        try:
+            failed = c.post(f"/api/animations/{created['id']}/accept", json={})
+        finally:
+            tmp_path.chmod(0o700)
+        assert failed.status_code == 500
+        assert c.get(f"/api/animations/{created['id']}").json()["state"] == "ready"
+        assert upload_video(c, video)["status"] == 409
+        saved = c.post(f"/api/animations/{created['id']}/accept", json={})
+        assert saved.status_code == 200
+
+
 def test_ready_video_expires(
     tmp_path: Path, sample_pose: Pose, video: Path, clock: Clock
 ) -> None:
     with client(FakeBackend(sample_pose), tmp_path, clock) as c:
         created = upload_video(c, video)
         wait_for_job(c, created["id"])
-        clock.now += PENDING_TTL + 1
+        clock.now += ANIMATION_TTL - 1
+        assert c.get(f"/api/animations/{created['id']}").status_code == 200
+        clock.now += 2
         assert c.get(f"/api/animations/{created['id']}").status_code == 404
         assert staging_dirs(tmp_path) == []
 
