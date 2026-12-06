@@ -133,8 +133,7 @@ def _ankle_height(animation: Animation) -> float:
     Measured within each frame, so it holds when the subject is off the ground.
     """
     return statistics.median(
-        _lowest(pose, _ANKLES) - _lowest(pose, _FEET)
-        for pose in _poses(animation)
+        _lowest(pose, _ANKLES) - _lowest(pose, _FEET) for pose in _poses(animation)
     )
 
 
