@@ -45,7 +45,7 @@ def kungfu(backend: SamBackend) -> tuple[Photo, Pose]:
     photo = decode_photo((DATA / "kungfu.jpg").read_bytes())
     assert isinstance(photo, Photo)
     pose = backend.estimate(np.asarray(photo.image))
-    assert not isinstance(pose, EstimateError), pose
+    assert isinstance(pose, Pose), pose
     return photo, pose
 
 

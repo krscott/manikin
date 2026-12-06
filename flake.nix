@@ -117,6 +117,8 @@
         nativeBuildInputs = [
           pythonDev
           pkgs.pyright
+          # The installed command gets ffmpeg from its wrapper; see default.nix.
+          pkgs.ffmpeg_8-headless
         ];
         packages = [ pkgs.python3.pkgs.venvShellHook ];
         venvDir = ".venv";

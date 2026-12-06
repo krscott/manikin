@@ -8,7 +8,7 @@ from PIL import Image
 
 from manikin.photo import Photo, PhotoError, decode_photo
 from manikin.pose import Pose
-from manikin.saved_pose import SaveError, save_pose, saved_pose_dir_name, slugify
+from manikin.saved_pose import SaveError, save_pose, saved_dir_name, slugify
 
 NOW = datetime(2026, 11, 21, 18, 30, 5)
 
@@ -51,9 +51,9 @@ def test_decode_rejects_unsupported() -> None:
 
 
 def test_dir_names() -> None:
-    assert saved_pose_dir_name(name="", now=NOW) == "20261121-183005"
+    assert saved_dir_name(name="", now=NOW) == "20261121-183005"
     assert (
-        saved_pose_dir_name(name=" Sword Stance! ", now=NOW)
+        saved_dir_name(name=" Sword Stance! ", now=NOW)
         == "20261121-183005-sword-stance"
     )
     assert slugify("../../etc") == "etc"

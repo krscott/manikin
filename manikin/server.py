@@ -1,8 +1,10 @@
-"""HTTP app the phone talks to: upload a photo, preview the pose, accept or retake."""
+"""HTTP app the phone talks to: upload a photo or video, preview, accept or retake."""
 
 import contextlib
 import logging
+import math
 import secrets
+import shutil
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
@@ -13,35 +15,55 @@ from typing import Any, cast
 
 import anyio
 import numpy as np
+from anyio.abc import TaskGroup
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders, UploadFile
 from starlette.middleware import Middleware
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from manikin import __version__
+from manikin import animation as anim
+from manikin.animation_job import AnimationJob, Failed, Ready, process_clip
+from manikin.clip import MAX_CLIP_SECONDS
 from manikin.photo import Photo, PhotoError, decode_photo
 from manikin.pose import (
     EstimateError,
+    NoPerson,
     Pose,
     PoseBackend,
     out_of_frame_joints,
     preview_edges,
 )
-from manikin.saved_pose import SaveError, save_pose
+from manikin.saved_pose import (
+    SaveError,
+    make_staging_dir,
+    remove_stale_staging_dirs,
+    save_animation,
+    save_pose,
+)
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(str(files("manikin") / "static"))
 MAX_PHOTO_BYTES = 50 * 1024 * 1024
+MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
 PENDING_TTL = 30 * 60.0
 HOUSEKEEPING_INTERVAL = 30.0
 MISSING_POSE = (
     "This pose is no longer waiting: it was already saved, or it expired. "
     "Take the photo again if it isn't in your poses folder."
+)
+MISSING_ANIMATION = (
+    "This video is no longer waiting: it was already saved, retaken, or it "
+    "expired. Record it again if it isn't in your poses folder."
+)
+BUSY = (
+    "Another video is still being processed or waiting in its preview. "
+    "Reload this page to see it, then Accept or Retake it."
 )
 
 
@@ -62,11 +84,30 @@ def create_app(
     now: Callable[[], datetime] = datetime.now,
 ) -> Starlette:
     pending: dict[str, PendingPose] = {}
+    # At most one video at a time: being uploaded, processed, or previewed.
+    job: AnimationJob | None = None
+    tasks: TaskGroup | None = None
 
     def expire_pending() -> None:
         cutoff = clock() - PENDING_TTL
         for key in [k for k, p in pending.items() if p.created < cutoff]:
             del pending[key]
+        if job is not None and isinstance(job.state, Ready):
+            if job.state.finished < cutoff:
+                discard_job()
+
+    def discard_job() -> None:
+        nonlocal job
+        if job is not None:
+            job.cancelled.set()
+            shutil.rmtree(job.staging, ignore_errors=True)
+            job = None
+
+    def current_job(request: Request) -> AnimationJob | None:
+        expire_pending()
+        if job is None or job.id != request.path_params["job_id"]:
+            return None
+        return job
 
     async def index(_: Request) -> Response:
         return FileResponse(STATIC_DIR / "index.html")
@@ -93,6 +134,8 @@ def create_app(
         image = np.asarray(photo.image)
         # Backends serialize GPU work themselves; this keeps the event loop free.
         pose = await anyio.to_thread.run_sync(backend.estimate, image)
+        if isinstance(pose, NoPerson):
+            return _error(422, "No person found in the photo")
         if isinstance(pose, EstimateError):
             return _error(422, pose.message)
 
@@ -103,17 +146,9 @@ def create_app(
     async def accept_pose(request: Request) -> Response:
         expire_pending()
         pose_id = request.path_params["pose_id"]
-        try:
-            body: object = await request.json() if await request.body() else {}
-        except ValueError:
-            return _error(400, "The request body must be JSON")
-        name = (
-            cast(dict[str, object], body).get("name", "")
-            if isinstance(body, dict)
-            else ""
-        )
-        if not isinstance(name, str):
-            return _error(400, "name must be a string")
+        name = await _read_name(request)
+        if isinstance(name, Response):
+            return name
         # Pop first so a repeated Accept cannot save the same pose twice.
         item = pending.pop(pose_id, None)
         if item is None:
@@ -144,6 +179,111 @@ def create_app(
         pending.pop(request.path_params["pose_id"], None)
         return Response(status_code=204)
 
+    async def create_animation(request: Request) -> Response:
+        """Receive a whole video as the request body, with the span to trim."""
+        nonlocal job
+        expire_pending()
+        if job is not None and not isinstance(job.state, Failed):
+            return _error(409, BUSY)
+        span = _span(request.query_params.get("start"), request.query_params.get("end"))
+        if isinstance(span, str):
+            return _error(400, span)
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_VIDEO_BYTES:
+            return _error(413, "The video is larger than 2 GB")
+        assert tasks is not None, "the app's lifespan has not started"
+
+        discard_job()  # A failed job, kept until now to report its error.
+        staging = await anyio.to_thread.run_sync(make_staging_dir, out_dir)
+        if isinstance(staging, SaveError):
+            return _error(500, staging.message)
+        new = job = AnimationJob(staging)
+        received = await _receive_video(request, new.source)
+        if job is not new:  # Retaken while uploading.
+            return _error(404, MISSING_ANIMATION)
+        if received is not None:
+            discard_job()
+            return received
+
+        start, end = span
+
+        async def run() -> None:
+            await anyio.to_thread.run_sync(
+                lambda: process_clip(new, backend, start=start, end=end, clock=clock),
+                abandon_on_cancel=True,
+            )
+            if isinstance(new.state, Failed):
+                shutil.rmtree(new.staging, ignore_errors=True)
+
+        tasks.start_soon(run)
+        return JSONResponse(new.status_json())
+
+    async def current_animation(_: Request) -> Response:
+        expire_pending()
+        return JSONResponse(job.status_json() if job else {"id": None})
+
+    async def animation_status(request: Request) -> Response:
+        found = current_job(request)
+        if found is None:
+            return _error(404, MISSING_ANIMATION)
+        return JSONResponse(found.status_json())
+
+    async def animation_preview(request: Request) -> Response:
+        found = current_job(request)
+        if found is None or not isinstance(found.state, Ready):
+            return _error(404, MISSING_ANIMATION)
+        animation = found.state.animation
+        preview = await anyio.to_thread.run_sync(anim.preview_json, animation)
+        return JSONResponse(preview)
+
+    async def animation_clip(request: Request) -> Response:
+        found = current_job(request)
+        if found is None or not isinstance(found.state, Ready):
+            return _error(404, MISSING_ANIMATION)
+        return FileResponse(found.clip, media_type="video/mp4")
+
+    async def accept_animation(request: Request) -> Response:
+        nonlocal job
+        found = current_job(request)
+        if found is None or not isinstance(found.state, Ready):
+            return _error(404, MISSING_ANIMATION)
+        name = await _read_name(request)
+        if isinstance(name, Response):
+            return name
+        if job is not found:  # Accepted or retaken while reading the request.
+            return _error(404, MISSING_ANIMATION)
+        animation = found.state.animation
+        job = None  # So a repeated Accept cannot save it twice.
+
+        def save() -> Path | SaveError:
+            document = anim.animation_file(
+                animation, backend=backend.name, manikin_version=__version__
+            )
+            return save_animation(
+                staging=found.staging,
+                out_dir=out_dir,
+                document=document,
+                name=name,
+                now=now(),
+            )
+
+        try:
+            saved = await anyio.to_thread.run_sync(save)
+        except BaseException:
+            job = job or found  # Keep it so Accept can be retried.
+            raise
+        if isinstance(saved, SaveError):
+            job = job or found
+            log.error("%s", saved.message)
+            return _error(500, saved.message)
+        log.info("Saved animation to %s", saved)
+        return JSONResponse({"saved": saved.name})
+
+    async def discard_animation(request: Request) -> Response:
+        if current_job(request) is not None:
+            discard_job()
+        return Response(status_code=204)
+
     async def housekeeping() -> None:
         while True:
             await anyio.sleep(HOUSEKEEPING_INTERVAL)
@@ -152,10 +292,16 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncGenerator[None]:
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(housekeeping)
-            yield
-            tasks.cancel_scope.cancel()
+        nonlocal tasks
+        await anyio.to_thread.run_sync(remove_stale_staging_dirs, out_dir)
+        async with anyio.create_task_group() as group:
+            tasks = group
+            group.start_soon(housekeeping)
+            try:
+                yield
+            finally:
+                discard_job()
+                group.cancel_scope.cancel()
 
     return Starlette(
         routes=[
@@ -164,6 +310,15 @@ def create_app(
             Route("/api/poses", create_pose, methods=["POST"]),
             Route("/api/poses/{pose_id}/accept", accept_pose, methods=["POST"]),
             Route("/api/poses/{pose_id}", discard_pose, methods=["DELETE"]),
+            Route("/api/animations", create_animation, methods=["POST"]),
+            Route("/api/animations/current", current_animation),
+            Route("/api/animations/{job_id}", animation_status),
+            Route("/api/animations/{job_id}", discard_animation, methods=["DELETE"]),
+            Route("/api/animations/{job_id}/preview", animation_preview),
+            Route("/api/animations/{job_id}/clip.mp4", animation_clip),
+            Route(
+                "/api/animations/{job_id}/accept", accept_animation, methods=["POST"]
+            ),
             Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
         ],
         # Nix store files all have the same mtime, so Starlette's validators can't
@@ -198,6 +353,54 @@ class _NoStore:
             await send(message)
 
         await self.app(scope, receive, send_no_store)
+
+
+async def _read_name(request: Request) -> str | Response:
+    """The optional name in an Accept request's JSON body."""
+    try:
+        body: object = await request.json() if await request.body() else {}
+    except ValueError:
+        return _error(400, "The request body must be JSON")
+    name = (
+        cast(dict[str, object], body).get("name", "") if isinstance(body, dict) else ""
+    )
+    if not isinstance(name, str):
+        return _error(400, "name must be a string")
+    return name
+
+
+def _span(start: str | None, end: str | None) -> tuple[float, float] | str:
+    """The trim span from query parameters, or an error message."""
+    try:
+        span = float(start or ""), float(end or "")
+    except ValueError:
+        return "Send the trim span as start and end query parameters, in seconds"
+    first, last = span
+    if not (math.isfinite(first) and math.isfinite(last) and 0 <= first < last):
+        return "The trim span must have 0 <= start < end"
+    # Allow for the phone rounding a full-length selection.
+    if last - first > MAX_CLIP_SECONDS + 0.05:
+        return f"Trim the video to {MAX_CLIP_SECONDS:.0f} seconds or less"
+    return span
+
+
+async def _receive_video(request: Request, path: Path) -> Response | None:
+    """Stream the request body to `path`; return an error response on failure."""
+    size = 0
+    try:
+        async with await anyio.open_file(path, "wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_VIDEO_BYTES:
+                    return _error(413, "The video is larger than 2 GB")
+                await f.write(chunk)
+    except ClientDisconnect:
+        return _error(400, "The upload was interrupted")
+    except OSError as e:
+        return _error(500, f"Cannot store the upload: {e.strerror or e}")
+    if size == 0:
+        return _error(400, "Send the video as the request body")
+    return None
 
 
 def _error(status_code: int, message: str) -> Response:

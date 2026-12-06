@@ -165,6 +165,12 @@ class Pose:
     bones: Mapping[Bone, BoneFrame]
     # Character-space positions with the pelvis at the origin, for previews.
     joints: Mapping[Joint, Vec3]
+    # Radians the subject faced away from the camera, from -Y toward +X. It is
+    # removed from `bones` and `joints`, so every pose faces -Y.
+    facing: float
+    # Pelvis position relative to the camera in meters, in character axes before
+    # `facing` is removed: +Z up, and the camera looks along +Y.
+    position: Vec3
     # Pixel positions in the upright photo, for overlays.
     image_points: Mapping[Joint, Vec2]
     image_size: tuple[int, int]
@@ -190,14 +196,19 @@ def pose_file(pose: Pose, *, backend: str, manikin_version: str) -> dict[str, An
         "version": POSE_FORMAT_VERSION,
         "manikin_version": manikin_version,
         "backend": backend,
-        "bones": {
-            bone.value: {
-                "direction": _rounded(frame.direction),
-                "reference": _rounded(frame.reference),
-                "reference_axis": SKELETON[bone].reference_axis,
-            }
-            for bone, frame in pose.bones.items()
-        },
+        "bones": bones_json(pose.bones),
+    }
+
+
+def bones_json(bones: Mapping[Bone, BoneFrame]) -> dict[str, Any]:
+    """The `bones` object shared by `pose.json` and `animation.json`."""
+    return {
+        bone.value: {
+            "direction": _rounded(frame.direction),
+            "reference": _rounded(frame.reference),
+            "reference_axis": SKELETON[bone].reference_axis,
+        }
+        for bone, frame in bones.items()
     }
 
 
@@ -210,6 +221,11 @@ class EstimateError:
     message: str
 
 
+@dataclass(frozen=True)
+class NoPerson:
+    """The backend found no person in the image."""
+
+
 class PoseBackend(Protocol):
     """Estimates poses from photos. Implementations must be thread-safe."""
 
@@ -218,7 +234,7 @@ class PoseBackend(Protocol):
     @property
     def loaded(self) -> bool: ...
 
-    def estimate(self, image: np.ndarray) -> Pose | EstimateError:
+    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         """Estimate the pose of the person in an upright RGB image."""
         ...
 

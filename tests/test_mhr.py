@@ -87,9 +87,15 @@ def rotated(state: MhrState, r: np.ndarray, *, joints: list[str] | None) -> MhrS
     return MhrState(joints=positions, rotations=rotations, keypoints=keypoints)
 
 
-def estimate(state: MhrState):  # type: ignore[no-untyped-def]
+def estimate(  # type: ignore[no-untyped-def]
+    state: MhrState, camera_offset: tuple[float, float, float] = (0, 0, 0)
+):
     return pose_from_mhr(
-        posed=state, rest=rest_state(), image_points={}, image_size=(100, 100)
+        posed=state,
+        rest=rest_state(),
+        image_points={},
+        image_size=(100, 100),
+        camera_offset=np.array(camera_offset),
     )
 
 
@@ -120,6 +126,9 @@ def test_camera_yaw_is_removed_and_lean_kept() -> None:
     rest = estimate(rest_state())
     turned = rotated(rest_state(), rotation(np.array([0, 1.0, 0]), 70), joints=None)
     turned_pose = estimate(turned)
+    assert rest.facing == pytest.approx(0)
+    # Turned toward the subject's left (+X), seen from the camera.
+    assert math.degrees(turned_pose.facing) == pytest.approx(70)
     for bone in SKELETON:
         assert turned_pose.bones[bone].direction == pytest.approx(
             rest.bones[bone].direction, abs=1e-9
@@ -128,6 +137,14 @@ def test_camera_yaw_is_removed_and_lean_kept() -> None:
     leaning = rotated(rest_state(), rotation(np.array([1.0, 0, 0]), 20), joints=None)
     pelvis = estimate(leaning).bones[Bone.PELVIS]
     assert math.degrees(math.acos(pelvis.direction[2])) == pytest.approx(20)
+
+
+def test_position_is_pelvis_relative_to_camera() -> None:
+    # MHR: +Y up, +Z toward the camera. The body is 3 m in front of the camera
+    # and 0.5 m to the subject's left.
+    pose = estimate(rest_state(), camera_offset=(0.5, 0.0, -3.0))
+    pelvis = CENTER["root"]
+    assert pose.position == pytest.approx((0.5, 3.0, pelvis[1]))
 
 
 def test_upper_arm_twist_moves_reference_only() -> None:

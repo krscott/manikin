@@ -186,7 +186,12 @@ def pose_from_mhr(
     rest: MhrState,
     image_points: Mapping[Joint, Vec2],
     image_size: tuple[int, int],
+    camera_offset: Array,
 ) -> Pose:
+    """Convert posed MHR state to a pose.
+
+    `camera_offset` is the body's translation from the camera, in the MHR frame.
+    """
     posed_joints = joint_positions(posed)
     rest_joints = joint_positions(rest)
 
@@ -206,7 +211,8 @@ def pose_from_mhr(
         bones[bone] = (direction, reference)
 
     pelvis_forward = _TO_CHARACTER @ bones[Bone.PELVIS][1]
-    to_character = _face_forward(pelvis_forward) @ _TO_CHARACTER
+    facing = _facing(pelvis_forward)
+    to_character = rotation_z(-facing) @ _TO_CHARACTER
     pelvis = posed_joints[Joint.PELVIS]
     return Pose(
         bones={
@@ -222,6 +228,8 @@ def pose_from_mhr(
         },
         image_points=image_points,
         image_size=image_size,
+        facing=facing,
+        position=_vec3(_TO_CHARACTER @ (pelvis + camera_offset)),
     )
 
 
@@ -236,19 +244,23 @@ def project(
     return projected
 
 
-def _face_forward(pelvis_forward: Array) -> Array:
-    """Rotation about +Z that turns the pelvis to face -Y.
+def _facing(pelvis_forward: Array) -> float:
+    """Angle of the pelvis's forward direction about +Z, from -Y toward +X.
 
-    The subject's yaw relative to the camera is incidental, so it is dropped.
-    Lean is kept. If the pelvis faces straight up or down, yaw is undefined and
-    left unchanged.
+    A still pose drops it because the subject's yaw relative to the camera is
+    incidental; lean is kept. If the pelvis faces straight up or down, yaw is
+    undefined and taken as 0.
     """
     x, y = float(pelvis_forward[0]), float(pelvis_forward[1])
     if x * x + y * y < 1e-4:
-        return np.eye(3)
-    angle = np.arctan2(x, -y)  # Angle from -Y toward +X.
+        return 0.0
+    return float(np.arctan2(x, -y))
+
+
+def rotation_z(angle: float) -> Array:
+    """Rotation by `angle` radians about +Z (from +X toward +Y)."""
     c, s = np.cos(angle), np.sin(angle)
-    return np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
 
 
 def _unit(v: Array) -> Array:

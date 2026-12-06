@@ -3,7 +3,9 @@
   lib,
   pythonOlder,
   pytestCheckHook,
+  ffmpeg_8-headless,
   numpy,
+  opencv4,
   pillow,
   python-multipart,
   sam-3d-body,
@@ -25,6 +27,7 @@ buildPythonPackage {
 
   propagatedBuildInputs = [
     numpy
+    opencv4
     pillow
     python-multipart
     sam-3d-body
@@ -35,12 +38,16 @@ buildPythonPackage {
     uvicorn
   ];
 
+  # The ffmpeg that OpenCV links, so only its small bin output is added.
+  makeWrapperArgs = [ "--prefix PATH : ${lib.getBin ffmpeg_8-headless}/bin" ];
+
   # Isolate the CLI before Python fixup adds the packaged dependency paths.
   postInstall = ''
     sed -i '1s/$/ -I/' "$out/bin/manikin"
   '';
 
   nativeCheckInputs = [
+    ffmpeg_8-headless
     httpx
     pytestCheckHook
   ];
