@@ -93,8 +93,9 @@ handles one video at a time; photos still work while a video is processed.
 The add-on switches the arms and legs to FK and rotates the FK controls, torso,
 neck, and head. The rig keeps its own proportions, rest pose, and bone roll. It
 keeps the character facing the forward direction of its `root` control and
-does not move it, so adjust height and foot contact by hand. Reinstall the add-on after upgrading
-manikin; it refuses `pose.json` and `animation.json` versions it does not know.
+does not move it, so adjust height and foot contact by hand. Reinstall the
+add-on after upgrading manikin; it refuses `pose.json` and `animation.json`
+versions it does not know.
 
 To apply an animation, use File > Import > manikin animation (.json) and pick a
 saved `animation.json`. It keys the first pose on the current frame and later
@@ -204,9 +205,9 @@ relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
 same axes, is how far the midpoint of the hip joints is from standing: X and Y
 from where it was in the first pose, and Z from the subject's standing hip
 height above the ground. A clip that starts crouched therefore stays on the
-ground. manikin finds the ground from the lowest foot points over the clip. `leg_length` is the
-subject's hip-to-ankle length in meters, for scaling `root` to a rig. All of
-this assumes the camera did not move.
+ground. manikin finds the ground from the lowest foot points over the clip.
+`leg_length` is the subject's hip-to-ankle length in meters, for scaling `root`
+to a rig. All of this assumes the camera did not move.
 
 ## Limitations
 

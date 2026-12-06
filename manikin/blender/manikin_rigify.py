@@ -277,8 +277,8 @@ def apply_animation(
     Scene frames take the nearest video frame's pose; frames without a pose are
     skipped, so Blender interpolates across them. Existing keys on the keyed
     channels within the span are removed first, so importing again at the same
-    frame and frame rate replaces them. Returns the keyed scene frames and the largest remaining bone error in
-    degrees.
+    frame and frame rate replaces them. Returns the keyed scene frames and the
+    largest remaining bone error in degrees.
     """
     _check_rig(rig)
     scene = bpy.context.scene
@@ -296,7 +296,7 @@ def apply_animation(
         if (pose := frames[min(len(frames) - 1, round(offset / scene_fps * video_fps))])
         is not None
     ]
-    # Before removing any keys, so a failed import changes nothing.
+    # Before removing any keys, so this error leaves the rig unchanged.
     if not samples:
         raise PoseError("No poses fall on the keyed frames; use a smaller key step")
 
@@ -391,12 +391,14 @@ def _fcurves(rig: bpy.types.Object) -> list[bpy.types.FCurve]:
     # Blender 4.4+ keeps F-curves in channelbags, one per slot; other objects
     # sharing the action use other slots.
     slot = data.action_slot
+    if slot is None:
+        return []
     return [
         curve
         for layer in action.layers
         for strip in layer.strips
         for bag in strip.channelbags
-        if slot is not None and bag.slot_handle == slot.handle
+        if bag.slot_handle == slot.handle
         for curve in bag.fcurves
     ]
 

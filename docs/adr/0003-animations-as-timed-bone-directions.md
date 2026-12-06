@@ -13,8 +13,8 @@ retargeter.
 
 A still pose drops the subject's yaw and position because they are incidental to
 the photo. In an animation they are the motion, so an animation keeps them: the
-character starts facing its own forward and in place, then turns and moves as
-the subject did. This assumes a static, level camera. Translation comes from the
+character starts where the rig's `root` control places and faces it, then turns
+and moves as the subject did. This assumes a static, level camera. Translation comes from the
 model's camera-relative body position and is scaled to the rig by leg length;
 motion toward or away from the camera is the least accurate, because it is
 inferred from apparent size. Height is measured from the ground, found from the

@@ -115,6 +115,7 @@ function startTrim(file) {
   show("trim");
   trim = { file, url, start: 0, end: MAX_CLIP_SECONDS, duration: null };
   $("trim-error").textContent = "";
+  $("trim-upload").disabled = false;
   const video = $("trim-video");
   video.src = url;
   updateTrim();
@@ -172,8 +173,8 @@ async function submitVideo() {
   // The server takes one video at a time; check before sending a large file.
   $("trim-upload").disabled = true;
   const pending = await fetchVideoStatus();
-  $("trim-upload").disabled = false;
   if (trim !== shown) return; // Cancelled meanwhile.
+  $("trim-upload").disabled = false;
   if (pending && pending.state !== "failed") {
     $("trim-error").textContent =
       "Another video is still being processed or previewed. Cancel, then View it on the start page.";
@@ -206,6 +207,7 @@ async function followAnimation(item) {
     try {
       response = await fetch(apiPath(item));
     } catch (e) {
+      if (current !== item) return;
       showProcessing(`Reconnecting to manikin… (${e.message})`, null, true);
       await sleep(POLL_MS);
       continue;
@@ -519,12 +521,10 @@ async function discard() {
   const item = current;
   const uploading = upload !== null;
   upload?.abort();
-  // Leave the preview before the request, so it can't be used meanwhile.
-  current = null;
-  show("capture");
+  restart({ videoStatus: false });
   if (item) await dismiss(item);
   // The server notices an aborted upload a moment later; don't offer it.
-  restart({ videoStatus: !uploading });
+  if (!uploading) refreshVideoStatus();
 }
 
 async function accept() {

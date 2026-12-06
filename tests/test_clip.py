@@ -49,7 +49,8 @@ def test_trim_starts_a_late_video_track_at_zero(tmp_path: Path) -> None:
     probe += ["-show_entries", "stream=start_time", "-of", "csv=p=0", str(out)]
     start = subprocess.run(probe, capture_output=True, text=True, check=True).stdout
     assert float(start) == 0
-    assert len(list(read_frames(out))) == 60
+    # The span's video: 0.2 s to 2 s.
+    assert len(list(read_frames(out))) == 54
 
 
 def test_trim_applies_rotation(tmp_path: Path) -> None:

@@ -45,16 +45,11 @@ def main() -> None:
 def pose(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
     result = bpy.ops.import_anim.manikin_pose(filepath=str(path), insert_keyframe=True)
     document = addon.load_pose_file(path)
-    action = rig.animation_data.action if rig.animation_data else None
     return {
         "operator": sorted(result),
         "errors": errors(addon, rig, document["bones"]),
         "ik_fk": {name: rig.pose.bones[name]["IK_FK"] for name in addon.IK_FK_HOLDERS},
-        "keyed": (
-            action is not None and len(action.fcurves) > 0
-            if hasattr(action, "fcurves")
-            else action is not None
-        ),
+        "keyed": bool(addon._fcurves(rig)),
     }
 
 
