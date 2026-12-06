@@ -37,6 +37,9 @@ def trim_clip(source: Path, out: Path, *, start: float, end: float) -> ClipError
     if ffmpeg is None:
         return ClipError("ffmpeg is not on PATH; manikin needs it to read videos")
     filters = (
+        # Start the video at 0 even if its track starts after the audio's, so
+        # frame i is at i / fps.
+        "setpts=PTS-STARTPTS,"
         # A filter rather than -fpsmax, which keeps the first few frames at the
         # source's spacing; this keeps each frame near its time.
         f"fps=fps='min(source_fps,{MAX_FPS})',"

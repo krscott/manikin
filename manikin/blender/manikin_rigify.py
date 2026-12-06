@@ -12,9 +12,10 @@ space. For every bone, the add-on builds the same frame from the rig's own rest
 pose, and rotates the matching FK control by the difference. The rig keeps its
 own proportions, rest pose, and bone roll.
 
-An animation is a pose per video frame, plus the pelvis's movement. The add-on
-keys every Nth scene frame, and moves the `torso` control by the pelvis's
-movement scaled from the subject's leg length to the rig's.
+An animation is a pose per video frame, plus the movement of the hips'
+midpoint. The add-on keys every Nth scene frame, and moves the `torso` control
+so the rig's hips follow that movement, scaled from the subject's leg length to
+the rig's.
 """
 
 import json
@@ -197,10 +198,14 @@ def apply_pose(
     exact. Starting from rest matters: from some other poses, the coupled spine
     controls settle on a wrong twist. The result is then expressed closest to
     each control's previous rotation, so keys interpolate the short way.
+
+    The pose's directions are turned as the torso control's parents, such as
+    Rigify's `root`, have turned it, so the character faces where `root` does.
     """
     _check_rig(rig)
+    turn = _carried(rig).decompose()[1].to_matrix()
     targets = {
-        bone: _Target(rig, bone, spec)
+        bone: _Target(rig, bone, spec, turn=turn)
         for bone, spec in document["bones"].items()
         if bone in CONTROLS
     }
@@ -271,8 +276,8 @@ def apply_animation(
 
     Scene frames take the nearest video frame's pose; frames without a pose are
     skipped, so Blender interpolates across them. Existing keys on the keyed
-    channels within the span are removed first, so importing again replaces
-    them. Returns the keyed scene frames and the largest remaining bone error in
+    channels within the span are removed first, so importing again at the same
+    frame and frame rate replaces them. Returns the keyed scene frames and the largest remaining bone error in
     degrees.
     """
     _check_rig(rig)
@@ -285,32 +290,34 @@ def apply_animation(
     if offsets[-1] != last:
         offsets.append(last)
     scale = _leg_length(rig) / document["leg_length"]
+    samples = [
+        (offset, pose)
+        for offset in offsets
+        if (pose := frames[min(len(frames) - 1, round(offset / scene_fps * video_fps))])
+        is not None
+    ]
+    # Before removing any keys, so a failed import changes nothing.
+    if not samples:
+        raise PoseError("No poses fall on the keyed frames; use a smaller key step")
 
     channels = {
         (control, path)
         for control, _ in CONTROLS.values()
         for path in ("rotation_quaternion", "rotation_euler", "rotation_axis_angle")
     } | {(holder, '["IK_FK"]') for holder in IK_FK_HOLDERS}
-    if root_motion:
-        channels.add((ROOT_CONTROL, "location"))
+    # Root motion from an earlier import was measured for its own poses.
+    channels.add((ROOT_CONTROL, "location"))
     _remove_keys(rig, channels, start_frame, start_frame + last)
 
-    keyed: list[int] = []
     worst = 0.0
-    for offset in offsets:
-        index = min(len(frames) - 1, round(offset / scene_fps * video_fps))
-        pose = frames[index]
-        if pose is None:
-            continue
+    for offset, pose in samples:
         scene.frame_set(start_frame + offset)
         errors = apply_pose(rig, pose, insert_keyframe=True)
         if root_motion:
             _move_root(rig, Vector(pose["root"]) * scale)
         worst = max(worst, *errors.values())
-        keyed.append(start_frame + offset)
 
-    if not keyed:
-        raise PoseError("No poses fall on the keyed frames; use a smaller key step")
+    keyed = [start_frame + offset for offset, _ in samples]
     scene.frame_end = max(scene.frame_end, start_frame + last)
     scene.frame_set(start_frame)
     return keyed, worst
@@ -332,19 +339,21 @@ def _move_root(rig: bpy.types.Object, offset: Vector) -> None:
     animator has moved them.
     """
     pose_bone = rig.pose.bones[ROOT_CONTROL]
-    parent = pose_bone.parent
-    # How the parents have moved the control from rest.
-    carried = (
-        parent.matrix @ parent.bone.matrix_local.inverted()
-        if parent is not None
-        else Matrix.Identity(4)
-    )
+    carried = _carried(rig)
     target = carried @ (_hips(rig.data.bones, "head_local") + offset)
     # Location is in the control's axes at rest, as carried by its parents.
     axes = (carried @ pose_bone.bone.matrix_local).to_3x3()
     pose_bone.location += axes.inverted() @ (target - _hips(rig.pose.bones, "head"))
     pose_bone.keyframe_insert(data_path="location")
     bpy.context.view_layer.update()
+
+
+def _carried(rig: bpy.types.Object) -> Matrix:
+    """How the root control's parents, such as Rigify's `root`, moved it from rest."""
+    parent = rig.pose.bones[ROOT_CONTROL].parent
+    if parent is None:
+        return Matrix.Identity(4)
+    return parent.matrix @ parent.bone.matrix_local.inverted()
 
 
 def _hips(bones: Any, head: str) -> Vector:
@@ -357,11 +366,8 @@ def _remove_keys(
     rig: bpy.types.Object, channels: set[tuple[str, str]], start: int, end: int
 ) -> None:
     """Remove keys from `start` to `end` on the (bone, property) channels."""
-    action = rig.animation_data.action if rig.animation_data else None
-    if action is None:
-        return
     paths = {f'pose.bones["{bone}"]{_path_suffix(path)}' for bone, path in channels}
-    for curve in _fcurves(action):
+    for curve in _fcurves(rig):
         if curve.data_path not in paths:
             continue
         for point in reversed(list(curve.keyframe_points)):
@@ -374,25 +380,37 @@ def _path_suffix(path: str) -> str:
     return path if path.startswith("[") else f".{path}"
 
 
-def _fcurves(action: bpy.types.Action) -> list[bpy.types.FCurve]:
-    # Blender 4.4+ keeps F-curves in layered actions' channelbags.
-    if hasattr(action, "layers"):
-        return [
-            curve
-            for layer in action.layers
-            for strip in layer.strips
-            for bag in strip.channelbags
-            for curve in bag.fcurves
-        ]
-    return list(action.fcurves)
+def _fcurves(rig: bpy.types.Object) -> list[bpy.types.FCurve]:
+    """The F-curves animating `rig`."""
+    data = rig.animation_data
+    action = data.action if data else None
+    if action is None:
+        return []
+    if not hasattr(action, "layers"):
+        return list(action.fcurves)
+    # Blender 4.4+ keeps F-curves in channelbags, one per slot; other objects
+    # sharing the action use other slots.
+    slot = data.action_slot
+    return [
+        curve
+        for layer in action.layers
+        for strip in layer.strips
+        for bag in strip.channelbags
+        if slot is not None and bag.slot_handle == slot.handle
+        for curve in bag.fcurves
+    ]
 
 
 class _Target:
     """Where one pose bone should point, and how to measure where it points now."""
 
-    def __init__(self, rig: bpy.types.Object, bone: str, spec: dict[str, Any]):
+    def __init__(
+        self, rig: bpy.types.Object, bone: str, spec: dict[str, Any], *, turn: Matrix
+    ):
+        """`turn` rotates the pose's directions into the rig's armature space."""
         self.control, self.span = CONTROLS[bone]
-        self.frame = _frame(_vector(spec["direction"]), _vector(spec["reference"]))
+        frame = _frame(_vector(spec["direction"]), _vector(spec["reference"]))
+        self.frame = turn @ frame
         # Catches values Blender's single-precision vectors turn into inf or 0,
         # and a reference parallel to its direction.
         finite = all(math.isfinite(v) for column in self.frame.col for v in column)
@@ -555,8 +573,9 @@ class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
     root_motion: BoolProperty(  # type: ignore
         name="Root motion",
         description=(
-            "Move the torso control as the subject moved, scaled to the rig's "
-            "leg length. Assumes the camera did not move"
+            "Move the torso control so the hips move as the subject's did, "
+            "scaled to the rig's leg length and relative to the root control. "
+            "Assumes the camera did not move"
         ),
         default=True,
     )

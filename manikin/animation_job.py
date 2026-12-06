@@ -118,7 +118,6 @@ def _process(
     end: float,
     clock: Callable[[], float],
 ) -> JobState:
-    job.state = Trimming()
     trimmed = trim_clip(job.source, job.clip, start=start, end=end)
     job.source.unlink(missing_ok=True)
     if isinstance(trimmed, ClipError):

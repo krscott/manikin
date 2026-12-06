@@ -61,7 +61,7 @@ MAX_PHOTO_BYTES = 50 * 1024 * 1024
 MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
 PENDING_TTL = 30 * 60.0
 # A finished video is on disk and took minutes to estimate, so it waits longer.
-# It blocks new videos meanwhile; the start page offers to view or dismiss it.
+# It blocks new videos meanwhile; the start page offers to view it.
 ANIMATION_TTL = 24 * 60 * 60.0
 HOUSEKEEPING_INTERVAL = 30.0
 MISSING_POSE = (
@@ -74,7 +74,7 @@ MISSING_ANIMATION = (
 )
 BUSY = (
     "Another video is still being processed or waiting in its preview. "
-    "Reload this page to see it, then Accept or Retake it."
+    "View it on the start page, then Accept or Retake it."
 )
 
 
@@ -100,11 +100,11 @@ def create_app(
     tasks: TaskGroup | None = None
 
     def expire_pending() -> None:
-        now = clock()
-        for key in [k for k, p in pending.items() if p.created < now - PENDING_TTL]:
+        t = clock()
+        for key in [k for k, p in pending.items() if p.created < t - PENDING_TTL]:
             del pending[key]
         if job is not None and isinstance(job.state, Ready):
-            if job.state.finished < now - ANIMATION_TTL:
+            if job.state.finished < t - ANIMATION_TTL:
                 discard_job()
 
     def discard_job() -> None:
@@ -305,7 +305,9 @@ def create_app(
         return JSONResponse({"saved": saved.name})
 
     async def discard_animation(request: Request) -> Response:
-        if current_job(request) is not None:
+        found = current_job(request)
+        # Accept came first, from another tab: let it finish.
+        if found is not None and not isinstance(found.state, Saving):
             discard_job()
         return Response(status_code=204)
 

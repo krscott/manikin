@@ -92,8 +92,8 @@ handles one video at a time; photos still work while a video is processed.
 
 The add-on switches the arms and legs to FK and rotates the FK controls, torso,
 neck, and head. The rig keeps its own proportions, rest pose, and bone roll. It
-keeps the character facing its own forward direction and does not move it, so
-adjust height and foot contact by hand. Reinstall the add-on after upgrading
+keeps the character facing the forward direction of its `root` control and
+does not move it, so adjust height and foot contact by hand. Reinstall the add-on after upgrading
 manikin; it refuses `pose.json` and `animation.json` versions it does not know.
 
 To apply an animation, use File > Import > manikin animation (.json) and pick a
@@ -101,14 +101,15 @@ saved `animation.json`. It keys the first pose on the current frame and later
 poses at the scene's frame rate, extending the scene's end frame if needed:
 
 - **Key every N frames** (default 4): how many scene frames apart to key.
-  Blender interpolates between keys. Importing again at the same frame
-  replaces the earlier import's keys, so you can change the density without
-  capturing the video again.
+  Blender interpolates between keys. Importing again at the same frame and
+  frame rate replaces the earlier import's keys, so you can change the density
+  without capturing the video again.
 - **Root motion** (default on): move the `torso` control so the hips move as
-  the subject's did, scaled from the subject's leg length to the rig's. It moves relative to the
-  rig's `root` control, so place the character with `root`. When off, the
-  torso control's position is left alone. The character turns as the subject
-  turned either way.
+  the subject's did, scaled from the subject's leg length to the rig's. It
+  moves relative to the rig's `root` control, so place the character with
+  `root`. When off, the character stays in place: the import still removes
+  the torso's location keys in its span, but adds none. The character turns
+  as the subject turned either way.
 
 For blocking, select the keys and set their interpolation to Constant
 (<kbd>T</kbd> in the Dope Sheet) to see the poses as held keys.
@@ -201,9 +202,9 @@ incompatibly.
 An animation's poses use the same `bones`, but keep the subject's turns
 relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
 same axes, is how far the midpoint of the hip joints is from standing: X and Y
-from where it was in the first pose, and Z from the subject's standing hip height above the
-ground. A clip that starts crouched therefore stays on the ground. manikin finds
-the ground from the lowest foot points over the clip. `leg_length` is the
+from where it was in the first pose, and Z from the subject's standing hip
+height above the ground. A clip that starts crouched therefore stays on the
+ground. manikin finds the ground from the lowest foot points over the clip. `leg_length` is the
 subject's hip-to-ankle length in meters, for scaling `root` to a rig. All of
 this assumes the camera did not move.
 

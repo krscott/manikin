@@ -33,6 +33,25 @@ def test_trim_keeps_each_frame_at_its_time(tmp_path: Path) -> None:
     assert max(abs(a - b) for a, b in zip(sources, expected)) <= 1, sources
 
 
+def test_trim_starts_a_late_video_track_at_zero(tmp_path: Path) -> None:
+    # Audio from 0 s and video from 0.2 s, as some phones record.
+    late = tmp_path / "late.mp4"
+    command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y"]
+    command += ["-f", "lavfi", "-i", "sine=duration=3"]
+    command += ["-itsoffset", "0.2", "-f", "lavfi"]
+    command += ["-i", "testsrc2=size=64x48:rate=30:duration=3"]
+    command += ["-map", "0:a", "-map", "1:v", "-c:v", "libx264", "-c:a", "aac"]
+    subprocess.run([*command, str(late)], check=True)
+    out = tmp_path / "clip.mp4"
+    assert trim_clip(late, out, start=0, end=2) is None
+    # Frame i must be at i / fps, as the animation assumes.
+    probe = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+    probe += ["-show_entries", "stream=start_time", "-of", "csv=p=0", str(out)]
+    start = subprocess.run(probe, capture_output=True, text=True, check=True).stdout
+    assert float(start) == 0
+    assert len(list(read_frames(out))) == 60
+
+
 def test_trim_applies_rotation(tmp_path: Path) -> None:
     rotated = make_video(tmp_path / "r.mp4", seconds=1, rotate=90)
     out = tmp_path / "clip.mp4"

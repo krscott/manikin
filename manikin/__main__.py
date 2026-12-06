@@ -55,7 +55,7 @@ def serve(args: argparse.Namespace) -> int:
     )
     app = create_app(backend=backend, out_dir=config.out_dir)
     log.info("manikin %s: open %s on your phone", __version__, listen.url)
-    log.info("Saving poses to %s", config.out_dir)
+    log.info("Saving poses and animations to %s", config.out_dir)
     uvicorn.run(
         app,
         host=listen.bind_host,
@@ -144,7 +144,9 @@ def _parser() -> argparse.ArgumentParser:
         "serve", help="run the app for your phone", allow_abbrev=False
     )
     listen_options(serve_cmd)
-    serve_cmd.add_argument("--out-dir", type=Path, help="directory for accepted poses")
+    serve_cmd.add_argument(
+        "--out-dir", type=Path, help="directory for accepted poses and animations"
+    )
     serve_cmd.add_argument(
         "--model-dir", type=Path, help="directory with SAM 3D Body weights"
     )

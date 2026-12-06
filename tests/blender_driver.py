@@ -3,7 +3,8 @@
 Usage: blender -b --factory-startup --python blender_driver.py -- ADDON KIND FILE OUT
 Generates a rig from Rigify's human metarig, applies FILE through the add-on's
 import operator, and writes measurements to OUT as JSON. KIND is `pose`,
-`animation`, or `spin` (FILE's animation turned a full circle).
+`animation` (with the rig's `root` control moved and turned), or `spin` (FILE's
+animation turned a full circle).
 """
 
 import importlib.util
@@ -60,6 +61,12 @@ def pose(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
 def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
     scene = bpy.context.scene
     scene.render.fps = 24
+    # The animation should follow the character's placement.
+    root = rig.pose.bones["root"]
+    root.matrix = (
+        Matrix.Translation((2.0, 1.0, 0.0)) @ Matrix.Rotation(math.radians(90), 4, "Z")
+    ) @ root.matrix
+    bpy.context.view_layer.update()
     # Importing again at the same frame replaces the first import's keys.
     for key_step in (2, 4):
         scene.frame_set(10)
@@ -72,9 +79,10 @@ def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
 
     # Measure every keyed frame after Blender evaluates the keys, keeping each
     # bone's worst error and the hips' worst distance from where `root` puts them.
-    keyed = keyed_frames(rig)
+    keyed = keyed_frames(addon, rig)
     worst: dict[str, dict[str, float]] = {}
     rest_hips = addon._hips(rig.data.bones, "head_local")
+    placed = root_placement(rig)
     root_error = 0.0
     for frame in keyed:
         scene.frame_set(frame)
@@ -84,8 +92,10 @@ def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
             previous = worst.setdefault(bone, error)
             for key, value in error.items():
                 previous[key] = max(previous[key], value)
-        hips = addon._hips(rig.pose.bones, "head") - rest_hips
-        root_error = max(root_error, (hips - Vector(expected["root"]) * scale).length)
+        target = placed @ (rest_hips + Vector(expected["root"]) * scale)
+        root_error = max(
+            root_error, (addon._hips(rig.pose.bones, "head") - target).length
+        )
     return {
         "operator": sorted(result),
         "keyed": keyed,
@@ -119,7 +129,7 @@ def spin(addon: Any, rig: Any, path: Path, spun: Path) -> dict[str, Any]:
     torso = rig.pose.bones[addon.ROOT_CONTROL]
     rest = rig.data.bones[addon.ROOT_CONTROL].matrix_local.to_3x3()
     facings = []
-    for frame in range(1, max(keyed_frames(rig)) + 1):
+    for frame in range(1, max(keyed_frames(addon, rig)) + 1):
         scene.frame_set(frame)
         turn = torso.matrix.to_3x3() @ rest.inverted()
         forward = turn @ Vector((0, -1, 0))
@@ -128,21 +138,9 @@ def spin(addon: Any, rig: Any, path: Path, spun: Path) -> dict[str, Any]:
     return {"largest_step": max(steps), "total": sum(steps)}
 
 
-def keyed_frames(rig: Any) -> list[int]:
+def keyed_frames(addon: Any, rig: Any) -> list[int]:
     """Frames keyed on the root control's location."""
-    action = rig.animation_data.action
-    # Blender 4.4+ layered actions keep fcurves in channelbags; older ones on the action.
-    curves = (
-        list(action.fcurves)
-        if hasattr(action, "fcurves")
-        else [
-            curve
-            for layer in action.layers
-            for strip in layer.strips
-            for bag in strip.channelbags
-            for curve in bag.fcurves
-        ]
-    )
+    curves = addon._fcurves(rig)
     path = 'pose.bones["torso"].location'
     points = {
         round(point.co[0])
@@ -153,10 +151,19 @@ def keyed_frames(rig: Any) -> list[int]:
     return sorted(points)
 
 
+def root_placement(rig: Any) -> Matrix:
+    """How the animator moved Rigify's `root` control from rest."""
+    root = rig.pose.bones["root"]
+    return root.matrix @ root.bone.matrix_local.inverted()
+
+
 def errors(addon: Any, rig: Any, bones: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """Angles between where each bone points and where `bones`, turned with the
+    rig's `root` control, says it should."""
+    turn = root_placement(rig).decompose()[1].to_matrix()
     result = {}
     for bone, spec in bones.items():
-        target = addon._Target(rig, bone, spec)
+        target = addon._Target(rig, bone, spec, turn=turn)
         current = target.current_frame(rig)
         result[bone] = {
             name: math.degrees(target.frame.col[i].angle(current.col[i], 0.0))

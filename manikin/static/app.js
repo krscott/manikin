@@ -50,6 +50,7 @@ function sideColor(name) {
 }
 
 function fail(message) {
+  current = null;
   $("error-text").textContent = message;
   show("failed");
 }
@@ -163,11 +164,22 @@ function uploadVideo(file, start, end, onProgress) {
 }
 
 async function submitVideo() {
-  const { file, start, end } = trim;
-  if (file.size > MAX_VIDEO_BYTES) {
+  const shown = trim;
+  if (shown.file.size > MAX_VIDEO_BYTES) {
     $("trim-error").textContent = "The video is larger than 2 GB; choose a shorter one.";
     return;
   }
+  // The server takes one video at a time; check before sending a large file.
+  $("trim-upload").disabled = true;
+  const pending = await fetchVideoStatus();
+  $("trim-upload").disabled = false;
+  if (trim !== shown) return; // Cancelled meanwhile.
+  if (pending && pending.state !== "failed") {
+    $("trim-error").textContent =
+      "Another video is still being processed or previewed. Cancel, then View it on the start page.";
+    return;
+  }
+  const { file, start, end } = shown;
   showProcessing("Uploading video…", 0, true);
   $("processing-back").hidden = true; // The upload stops if the page is left.
   let result;
@@ -201,12 +213,10 @@ async function followAnimation(item) {
     const body = await response.json().catch(() => ({}));
     if (current !== item) return;
     if (!response.ok) {
-      current = null;
       fail(body.error || `Request failed (${response.status})`);
       return;
     }
     if (body.state === "failed") {
-      current = null;
       dismiss(item);
       fail(body.error);
       return;
@@ -221,7 +231,8 @@ async function followAnimation(item) {
         : "Loading the model…";
       showProcessing(text, body.done / body.total, true);
     } else {
-      showProcessing(body.state === "uploading" ? "Receiving video…" : "Trimming video…", null, true);
+      const text = { uploading: "Receiving video…", trimming: "Trimming video…" }[body.state];
+      showProcessing(text ?? "Saving…", null, true);
     }
     await sleep(POLL_MS);
   }
@@ -231,7 +242,7 @@ async function loadAnimationPreview(item) {
   showProcessing("Loading preview…");
   try {
     const response = await fetch(`${apiPath(item)}/preview`);
-    const body = await response.json();
+    const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
     if (current !== item) return;
     item.preview = body;
@@ -501,20 +512,19 @@ function selectTab(name) {
 }
 
 function dismiss(item) {
-  fetch(apiPath(item), { method: "DELETE" }).catch(() => {});
+  return fetch(apiPath(item), { method: "DELETE" }).catch(() => {});
 }
 
 async function discard() {
+  const item = current;
+  const uploading = upload !== null;
   upload?.abort();
-  if (current) dismiss(current);
+  // Leave the preview before the request, so it can't be used meanwhile.
   current = null;
-  restart();
-}
-
-// Leave a video processing on the server and go back to take photos.
-function back() {
-  current = null;
-  restart();
+  show("capture");
+  if (item) await dismiss(item);
+  // The server notices an aborted upload a moment later; don't offer it.
+  restart({ videoStatus: !uploading });
 }
 
 async function accept() {
@@ -530,7 +540,6 @@ async function accept() {
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 404) {
-      current = null;
       fail(body.error || "This preview is no longer waiting; take it again");
       return;
     }
@@ -549,26 +558,34 @@ async function accept() {
   }
 }
 
-function restart() {
+function restart({ videoStatus = true } = {}) {
+  current = null;
   for (const id of ["camera-input", "file-input", "record-input", "video-input"]) $(id).value = "";
   show("capture");
   refreshModelNote();
-  refreshVideoStatus();
+  if (videoStatus) refreshVideoStatus();
+  else $("video-status").hidden = true;
+}
+
+// The server's video job, or null if there is none or the server is
+// unreachable (the next action reports that).
+async function fetchVideoStatus() {
+  try {
+    const status = await (await fetch("/api/animations/current")).json();
+    return status.id ? status : null;
+  } catch {
+    return null;
+  }
 }
 
 // A video keeps processing on the server while the page is closed or showing
 // something else; offer to go back to it.
-let videoStatusId = null;
+let videoStatus = null;
 async function refreshVideoStatus() {
   $("video-status").hidden = true;
-  let status;
-  try {
-    status = await (await fetch("/api/animations/current")).json();
-  } catch {
-    return; // The server is unreachable; the next action reports it.
-  }
-  if (!status.id || current || $("capture").hidden) return;
-  videoStatusId = status.id;
+  const status = await fetchVideoStatus();
+  if (!status || current || $("capture").hidden) return;
+  videoStatus = status;
   const failed = status.state === "failed";
   $("video-status-text").textContent = failed
     ? `Your last video failed: ${status.error}`
@@ -580,9 +597,9 @@ async function refreshVideoStatus() {
 }
 
 function viewVideoStatus() {
-  const item = { kind: "animation", id: videoStatusId };
+  const item = { kind: "animation", id: videoStatus.id };
   $("video-status").hidden = true;
-  if ($("video-status-view").textContent === "Dismiss") {
+  if (videoStatus.state === "failed") {
     dismiss(item);
     return;
   }
@@ -609,16 +626,17 @@ $("trim-video").addEventListener("error", () => {
 });
 $("set-start").addEventListener("click", setTrimStart);
 $("set-end").addEventListener("click", setTrimEnd);
-$("trim-cancel").addEventListener("click", restart);
+$("trim-cancel").addEventListener("click", () => restart());
 $("trim-upload").addEventListener("click", submitVideo);
 $("cancel-processing").addEventListener("click", discard);
-$("processing-back").addEventListener("click", back);
+// Leave a video processing on the server and go back to take photos.
+$("processing-back").addEventListener("click", () => restart());
 $("video-status-view").addEventListener("click", viewVideoStatus);
 $("tab-photo").addEventListener("click", () => selectTab("photo"));
 $("tab-3d").addEventListener("click", () => selectTab("3d"));
 $("retake").addEventListener("click", discard);
 $("accept").addEventListener("click", accept);
-$("again").addEventListener("click", restart);
-$("try-again").addEventListener("click", restart);
+$("again").addEventListener("click", () => restart());
+$("try-again").addEventListener("click", () => restart());
 
 restart();
