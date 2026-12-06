@@ -151,7 +151,7 @@ def smoothed_roots(
             d1 += w * t * distance
         spread = w0 * w2 - w1 * w1
         fitted = (w2 * d0 - w1 * d1) / spread if spread > 0 else d0 / w0
-        ratio = fitted / (math.dist(root, camera) or 1.0)
+        ratio = fitted / (distances[i] or 1.0)
         result.append([c + (r - c) * ratio for r, c in zip(root, camera)])
     return result
 

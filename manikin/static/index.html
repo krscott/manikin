@@ -82,11 +82,6 @@
           <input id="frame" type="range" min="0" value="0" step="1" aria-label="Frame" />
           <span id="frame-label" class="note"></span>
         </div>
-        <p class="note legend">
-          <span class="left">Blue</span>: subject's left ·
-          <span class="right">Orange</span>: subject's right
-        </p>
-        <ul id="warnings"></ul>
         <fieldset id="smoothing" hidden>
           <legend>Smooth distance</legend>
           <div class="choices">
@@ -99,6 +94,11 @@
             when importing into Blender.
           </p>
         </fieldset>
+        <p class="note legend">
+          <span class="left">Blue</span>: subject's left ·
+          <span class="right">Orange</span>: subject's right
+        </p>
+        <ul id="warnings"></ul>
         <label class="field">
           Name (optional)
           <input id="pose-name" type="text" autocomplete="off" placeholder="e.g. sword stance" />

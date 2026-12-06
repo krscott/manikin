@@ -64,14 +64,16 @@ def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
     bpy.context.view_layer.update()
     document = addon.load_animation_file(path)
     frames = document["frames"]
-    # Importing again at the same frame replaces the first import's keys.
+    # Importing again at the same frame replaces the first import's keys. With
+    # undo, as from the menu, Blender starts from the last import's options.
     scene.frame_set(10)
-    bpy.ops.import_anim.manikin_animation(
-        filepath=str(path), key_step=2, smoothing="off"
+    import_animation = bpy.ops.import_anim.manikin_animation
+    import_animation(
+        "EXEC_DEFAULT", True, filepath=str(path), key_step=2, smoothing="off"
     )
     raw_error = root_error(addon, rig, document, smoothing=0.0)
     scene.frame_set(10)
-    result = bpy.ops.import_anim.manikin_animation(filepath=str(path))
+    result = import_animation("EXEC_DEFAULT", True, filepath=str(path), key_step=4)
 
     # Measure every keyed frame after Blender evaluates the keys, keeping each
     # bone's worst error.
