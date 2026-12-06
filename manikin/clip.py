@@ -57,9 +57,6 @@ def trim_clip(source: Path, out: Path, *, start: float, end: float) -> ClipError
         f"{start:.3f}",
         "-i",
         str(source),
-        # Stops reading the source after the span.
-        "-t",
-        f"{end - start:.3f}",
         "-map",
         "0:v:0",
         "-vf",
@@ -95,7 +92,7 @@ def clip_info(path: Path) -> ClipInfo | ClipError:
     finally:
         capture.release()
     if fps <= 0 or count <= 0:
-        return ClipError("The trimmed video has no frames; choose a longer span")
+        return ClipError("The chosen span has no video frames; choose a different span")
     return ClipInfo(fps=fps, frame_count=count)
 
 
