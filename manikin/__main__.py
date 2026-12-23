@@ -39,8 +39,9 @@ def serve(args: argparse.Namespace) -> int:
     # Imported here so `url` and `blender-script` start without these modules.
     import uvicorn
 
-    from manikin.sam_backend import SamBackend, missing_weights_error
     from manikin.server import create_app
+    from manikin.weights import missing_weights_error
+    from manikin.worker import sam_worker_backend
 
     weights_error = missing_weights_error(config.model_dir)
     if weights_error is not None:
@@ -50,7 +51,7 @@ def serve(args: argparse.Namespace) -> int:
     if listen is None:
         return EXIT_RETRY
 
-    backend = SamBackend(
+    backend = sam_worker_backend(
         model_dir=config.model_dir, idle_timeout=config.model_idle_timeout
     )
     app = create_app(backend=backend, out_dir=config.out_dir)

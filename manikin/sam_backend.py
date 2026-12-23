@@ -1,13 +1,11 @@
-"""SAM 3D Body backend: loads the model on demand and unloads it when idle."""
+"""SAM 3D Body backend. `worker` runs it in a process of its own."""
 
 import contextlib
-import gc
 import io
 import logging
-import threading
 import time
 import warnings
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,25 +22,9 @@ from manikin.mhr import (
     project,
 )
 from manikin.pose import EstimateError, Joint, NoPerson, Pose, Vec2
+from manikin.weights import HF_REPO, HF_REVISION, missing_weights_error
 
 log = logging.getLogger(__name__)
-
-BACKEND_NAME = "sam-3d-body-vith"
-HF_REPO = "facebook/sam-3d-body-vith"
-HF_REVISION = "f7f4ba4f67739e297f291639afb7c59041745367"
-MODEL_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt")
-
-
-def missing_weights_error(model_dir: Path) -> str | None:
-    missing = [name for name in MODEL_FILES if not (model_dir / name).is_file()]
-    if not missing:
-        return None
-    return (
-        f"SAM 3D Body weights are missing from {model_dir} ({', '.join(missing)}).\n"
-        f"Request access at https://huggingface.co/{HF_REPO}, then download them "
-        "(see 'Model weights' in the README):\n"
-        f"  hf download {HF_REPO} --revision {HF_REVISION} --local-dir {model_dir}"
-    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -52,54 +34,27 @@ class _Loaded:
 
 
 class SamBackend:
-    """Thread-safe pose estimation with a lazily loaded model."""
+    """Pose estimation that loads the model with the first image."""
 
-    name = BACKEND_NAME
-
-    def __init__(
-        self,
-        *,
-        model_dir: Path,
-        idle_timeout: float,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
+    def __init__(self, model_dir: Path) -> None:
         self._model_dir = model_dir
-        self._idle_timeout = idle_timeout
-        self._clock = clock
-        self._lock = threading.Lock()
         self._loaded: _Loaded | None = None
-        self._last_used = 0.0
-
-    @property
-    def loaded(self) -> bool:
-        return self._loaded is not None
 
     def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         """Estimate the pose of the person in an upright RGB image."""
-        with self._lock:
-            oom_detail = ""
-            try:
-                result = self._load_and_estimate(image)
-            except RuntimeError as e:
-                # CUDA context and cuBLAS failures report OOM as a plain RuntimeError.
-                if not isinstance(e, torch.OutOfMemoryError) and (
-                    "out of memory" not in str(e)
-                ):
-                    raise
-                result = None
-                oom_detail = str(e)
-            finally:
-                self._last_used = self._clock()
-            if result is None:
-                # Freed outside the except block, whose traceback would keep the
-                # failed frames' tensors alive.
-                _free_gpu_memory()
-                log.warning("Out of GPU memory while estimating a pose: %s", oom_detail)
-                return EstimateError(
-                    "Not enough free GPU memory (manikin needs about 4 GB). "
-                    "Close other GPU apps and try again."
-                )
-            return result
+        try:
+            return self._load_and_estimate(image)
+        except RuntimeError as e:
+            # CUDA context and cuBLAS failures report OOM as a plain RuntimeError.
+            if not isinstance(e, torch.OutOfMemoryError) and (
+                "out of memory" not in str(e)
+            ):
+                raise
+            log.warning("Out of GPU memory while estimating a pose: %s", e)
+            return EstimateError(
+                "Not enough free GPU memory (manikin needs about 4 GB). "
+                "Close other GPU apps and try again."
+            )
 
     def _load_and_estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         if self._loaded is None:
@@ -108,17 +63,6 @@ class SamBackend:
                 return loaded
             self._loaded = loaded
         return _estimate(self._loaded, image)
-
-    def unload_if_idle(self) -> bool:
-        with self._lock:
-            if self._loaded is None:
-                return False
-            if self._clock() - self._last_used < self._idle_timeout:
-                return False
-            self._loaded = None
-            _free_gpu_memory()
-            log.info("Unloaded the pose model after %.0f s idle", self._idle_timeout)
-            return True
 
     def _load(self) -> _Loaded | EstimateError:
         error = missing_weights_error(self._model_dir)
@@ -247,8 +191,3 @@ def _quiet() -> Generator[None]:
         checkpoint_log.setLevel(level)
     for line in buffer.getvalue().splitlines():
         log.debug("sam-3d-body: %s", line)
-
-
-def _free_gpu_memory() -> None:
-    gc.collect()
-    torch.cuda.empty_cache()

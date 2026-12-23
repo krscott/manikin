@@ -80,7 +80,8 @@ For an animation:
    the 3D view. Then **Accept** or **Retake** the whole animation.
 
 The model loads with the first photo or video (several seconds) and unloads
-after `model_idle_timeout` seconds without use, freeing GPU memory. manikin
+after `model_idle_timeout` seconds without use. It runs in a separate process,
+so manikin uses no GPU memory before the first photo or after unloading. manikin
 handles one video at a time; photos still work while a video is processed.
 
 ### Applying a pose in Blender
@@ -264,6 +265,14 @@ See `docs/adr/` for why manikin uses SAM 3D Body and its own pose format.
 nix develop
 just check          # mypy, pyright, unit tests
 just format
+```
+
+To run a development build beside a running service, give it its own port and
+folder. Starting manikin deletes unfinished videos in its `out_dir`, including
+another instance's:
+
+```sh
+python -m manikin serve --port 8472 --out-dir /tmp/manikin-dev
 ```
 
 Nix supplies all dependencies. sam-3d-body is packaged only in `nix/`, so manual
