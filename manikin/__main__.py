@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import logging
 import sys
 from importlib.resources import files
@@ -58,13 +59,18 @@ def serve(args: argparse.Namespace) -> int:
     app = create_app(backend=backend, out_dir=config.out_dir)
     log.info("manikin %s: open %s on your phone", __version__, listen.url)
     log.info("Saving poses and animations to %s", config.out_dir)
-    uvicorn.run(
+    server_config = uvicorn.Config(
         app,
         host=listen.bind_host,
         port=config.port,
         log_config=None,
         access_log=False,
     )
+    # Exits if the port is in use. The app's startup deletes unfinished videos in
+    # out_dir, which may belong to the instance using the port.
+    sock = server_config.bind_socket()
+    with contextlib.suppress(KeyboardInterrupt):  # uvicorn re-raises Ctrl-C.
+        uvicorn.Server(server_config).run(sockets=[sock])
     return 0
 
 

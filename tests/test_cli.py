@@ -14,6 +14,7 @@ from manikin.animation import (
     smoothed_roots,
 )
 from manikin.pose import POSE_FORMAT, POSE_FORMAT_VERSION
+from manikin.saved_pose import make_staging_dir
 from manikin.weights import MODEL_FILES
 
 ADDON = Path(__file__).parent.parent / "manikin" / "blender" / "manikin_rigify.py"
@@ -93,12 +94,23 @@ def test_serve_missing_weights_exit_code(tmp_path: Path) -> None:
     assert "hf download" in result.stderr
 
 
-def test_serve_busy_port_exit_code_allows_restart(tmp_path: Path) -> None:
+def test_serve_busy_port_allows_restart_and_keeps_videos(tmp_path: Path) -> None:
+    unfinished = make_staging_dir(tmp_path)
+    assert isinstance(unfinished, Path)
     for name in MODEL_FILES:
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).touch()
     with socket.create_server(("127.0.0.1", 0)) as busy:
         port = busy.getsockname()[1]
-        result = run_serve(tmp_path, "--model-dir", str(tmp_path), "--port", str(port))
-    assert "address already in use" in result.stderr
+        result = run_serve(
+            tmp_path,
+            "--out-dir",
+            str(tmp_path),
+            "--model-dir",
+            str(tmp_path),
+            "--port",
+            str(port),
+        )
+    assert "address already in use" in result.stderr.lower()
+    assert unfinished.is_dir()
     assert result.returncode not in (0, EXIT_CONFIG, EXIT_SETUP)

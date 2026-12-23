@@ -83,6 +83,8 @@ in
         Restart = "on-failure";
         RestartSec = 10;
         RestartPreventExitStatus = "2 4";
+        # manikin replaces a pose worker killed to free memory.
+        OOMPolicy = "continue";
       };
     };
 
