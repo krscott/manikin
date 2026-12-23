@@ -7,23 +7,25 @@ tests/data/kettlebell.animation.json instead of comparing against them.
 
 import json
 import math
+import multiprocessing
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-import torch
 
 from manikin import __version__
 from manikin.animation import SMOOTHING_LEVELS, Animation, animation_file
 from manikin.animation_job import AnimationJob, Ready, process_clip
 from manikin.config import defaults
 from manikin.photo import Photo, decode_photo
-from manikin.pose import SKELETON, Bone, EstimateError, Joint, Pose, pose_file
-from manikin.sam_backend import BACKEND_NAME, SamBackend, missing_weights_error
+from manikin.pose import SKELETON, Bone, Joint, Pose, pose_file
+from manikin.weights import BACKEND_NAME, missing_weights_error
+from manikin.worker import WorkerBackend, sam_worker_backend
 
 pytestmark = pytest.mark.gpu
 
@@ -43,12 +45,12 @@ def model_dir() -> Path:
 
 
 @pytest.fixture(scope="module")
-def backend(model_dir: Path) -> SamBackend:
-    return SamBackend(model_dir=model_dir, idle_timeout=600)
+def backend(model_dir: Path) -> WorkerBackend:
+    return sam_worker_backend(model_dir=model_dir, idle_timeout=0)
 
 
 @pytest.fixture(scope="module")
-def kungfu(backend: SamBackend) -> tuple[Photo, Pose]:
+def kungfu(backend: WorkerBackend) -> tuple[Photo, Pose]:
     photo = decode_photo((DATA / "kungfu.jpg").read_bytes())
     assert isinstance(photo, Photo)
     pose = backend.estimate(np.asarray(photo.image))
@@ -100,27 +102,26 @@ def _angle(a: list[float], b: list[float]) -> float:
     return math.degrees(math.acos(max(-1.0, min(1.0, dot))))
 
 
-def test_idle_unload_frees_gpu_memory(model_dir: Path) -> None:
-    now = [0.0]
-    idle = SamBackend(model_dir=model_dir, idle_timeout=60, clock=lambda: now[0])
+def gpu_pids() -> set[int]:
+    query = ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"]
+    result = subprocess.run(query, capture_output=True, text=True, check=True)
+    return {int(line) for line in result.stdout.split()}
+
+
+def test_idle_unload_leaves_nothing_on_the_gpu(backend: WorkerBackend) -> None:
     photo = decode_photo((DATA / "kungfu.jpg").read_bytes())
     assert isinstance(photo, Photo)
-    baseline = torch.cuda.memory_allocated()
-    assert not isinstance(idle.estimate(np.asarray(photo.image)), EstimateError)
-    assert idle.loaded
-    assert torch.cuda.memory_allocated() > baseline + 1e9
+    assert isinstance(backend.estimate(np.asarray(photo.image)), Pose)
+    (worker,) = multiprocessing.active_children()
+    assert worker.pid in gpu_pids()
 
-    now[0] = 59.0
-    assert not idle.unload_if_idle()
-    now[0] = 61.0
-    assert idle.unload_if_idle()
-    assert not idle.loaded
-    assert torch.cuda.memory_allocated() < baseline + 1e8
+    assert backend.unload_if_idle()
+    assert gpu_pids().isdisjoint({worker.pid, os.getpid()})
 
 
 @pytest.fixture(scope="module")
 def kettlebell(
-    backend: SamBackend, tmp_path_factory: pytest.TempPathFactory
+    backend: WorkerBackend, tmp_path_factory: pytest.TempPathFactory
 ) -> Animation:
     job = AnimationJob(tmp_path_factory.mktemp("job"))
     shutil.copy(VIDEO, job.source)

@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import logging
 import sys
 from importlib.resources import files
@@ -14,10 +15,11 @@ log = logging.getLogger("manikin")
 
 BLENDER_SCRIPT = "manikin_rigify.py"
 
-# Exit codes. The NixOS service restarts only on EXIT_RETRY.
+# Exit codes. The NixOS service does not restart on EXIT_CONFIG or EXIT_SETUP.
+# uvicorn exits with 3 when it cannot listen, such as while the port is in use.
 EXIT_RETRY = 1  # Tailscale is not up yet.
 EXIT_CONFIG = 2  # Bad settings; argparse uses 2 for usage errors too.
-EXIT_SETUP = 3  # Model weights are missing.
+EXIT_SETUP = 4  # Model weights are missing.
 
 
 def main() -> None:
@@ -39,8 +41,9 @@ def serve(args: argparse.Namespace) -> int:
     # Imported here so `url` and `blender-script` start without these modules.
     import uvicorn
 
-    from manikin.sam_backend import SamBackend, missing_weights_error
     from manikin.server import create_app
+    from manikin.weights import missing_weights_error
+    from manikin.worker import sam_worker_backend
 
     weights_error = missing_weights_error(config.model_dir)
     if weights_error is not None:
@@ -50,19 +53,24 @@ def serve(args: argparse.Namespace) -> int:
     if listen is None:
         return EXIT_RETRY
 
-    backend = SamBackend(
+    backend = sam_worker_backend(
         model_dir=config.model_dir, idle_timeout=config.model_idle_timeout
     )
     app = create_app(backend=backend, out_dir=config.out_dir)
-    log.info("manikin %s: open %s on your phone", __version__, listen.url)
-    log.info("Saving poses and animations to %s", config.out_dir)
-    uvicorn.run(
+    server_config = uvicorn.Config(
         app,
         host=listen.bind_host,
         port=config.port,
         log_config=None,
         access_log=False,
     )
+    # Exits if the port is in use. The app's startup deletes unfinished videos in
+    # out_dir, which may belong to the instance using the port.
+    sock = server_config.bind_socket()
+    log.info("manikin %s: open %s on your phone", __version__, listen.url)
+    log.info("Saving poses and animations to %s", config.out_dir)
+    with contextlib.suppress(KeyboardInterrupt):  # uvicorn re-raises Ctrl-C.
+        uvicorn.Server(server_config).run(sockets=[sock])
     return 0
 
 

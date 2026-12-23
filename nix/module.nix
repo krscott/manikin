@@ -78,11 +78,13 @@ in
       serviceConfig = {
         User = cfg.user;
         ExecStart = "${lib.getExe cfg.package} --config /etc/manikin/config.toml serve";
-        # Tailscale may not have an address yet at boot (exit 1). Bad settings
-        # (2) and missing model weights (3) need a person, so don't retry those.
+        # Retry while Tailscale has no address yet (exit 1) or the port is in use
+        # (3). Bad settings (2) and missing model weights (4) need a person.
         Restart = "on-failure";
         RestartSec = 10;
-        RestartPreventExitStatus = "2 3";
+        RestartPreventExitStatus = "2 4";
+        # manikin replaces a pose worker killed to free memory.
+        OOMPolicy = "continue";
       };
     };
 

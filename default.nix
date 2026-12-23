@@ -39,7 +39,12 @@ buildPythonPackage {
   ];
 
   # The ffmpeg that OpenCV links, so only its small bin output is added.
-  makeWrapperArgs = [ "--prefix PATH : ${lib.getBin ffmpeg_8-headless}/bin" ];
+  makeWrapperArgs = [
+    "--prefix"
+    "PATH"
+    ":"
+    "${lib.getBin ffmpeg_8-headless}/bin"
+  ];
 
   # Isolate the CLI before Python fixup adds the packaged dependency paths.
   postInstall = ''
