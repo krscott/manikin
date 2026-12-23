@@ -46,7 +46,7 @@ def model_dir() -> Path:
 
 @pytest.fixture(scope="module")
 def backend(model_dir: Path) -> WorkerBackend:
-    return sam_worker_backend(model_dir=model_dir, idle_timeout=600)
+    return sam_worker_backend(model_dir=model_dir, idle_timeout=0)
 
 
 @pytest.fixture(scope="module")
@@ -108,13 +108,11 @@ def gpu_pids() -> set[int]:
     return {int(line) for line in result.stdout.split()}
 
 
-def test_idle_unload_leaves_nothing_on_the_gpu(model_dir: Path) -> None:
-    backend = sam_worker_backend(model_dir=model_dir, idle_timeout=0)
+def test_idle_unload_leaves_nothing_on_the_gpu(backend: WorkerBackend) -> None:
     photo = decode_photo((DATA / "kungfu.jpg").read_bytes())
     assert isinstance(photo, Photo)
-    others = set(multiprocessing.active_children())
     assert isinstance(backend.estimate(np.asarray(photo.image)), Pose)
-    (worker,) = set(multiprocessing.active_children()) - others
+    (worker,) = multiprocessing.active_children()
     assert worker.pid in gpu_pids()
 
     assert backend.unload_if_idle()

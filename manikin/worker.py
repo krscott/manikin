@@ -63,7 +63,9 @@ class WorkerBackend:
     def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
         """Estimate the pose of the person in an upright RGB image."""
         with self._lock:
-            if self._worker is None:
+            # The system may have killed an idle worker, such as to free memory.
+            if self._worker is None or not self._worker.process.is_alive():
+                self._stop()
                 self._worker = _start(self._create)
             result = _request(self._worker, image)
             self._last_used = self._clock()
@@ -124,7 +126,7 @@ def _request(worker: _Worker, image: np.ndarray) -> Pose | NoPerson | EstimateEr
         result: Pose | NoPerson | EstimateError = worker.connection.recv()
         return result
     except (EOFError, OSError):
-        worker.process.join()
+        worker.process.join(timeout=5)  # For its exit code; it may be hung.
         log.error("The pose worker exited with code %s", worker.process.exitcode)
         return EstimateError(
             "The pose model stopped unexpectedly. Try again; if it keeps "

@@ -46,8 +46,8 @@ class SamBackend:
             return self._load_and_estimate(image)
         except RuntimeError as e:
             # CUDA context and cuBLAS failures report OOM as a plain RuntimeError.
-            if not isinstance(e, torch.OutOfMemoryError) and (
-                "out of memory" not in str(e)
+            if not isinstance(e, torch.OutOfMemoryError) and not any(
+                text in str(e) for text in ("out of memory", "ALLOC_FAILED")
             ):
                 raise
             log.warning("Out of GPU memory while estimating a pose: %s", e)

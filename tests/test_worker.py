@@ -1,3 +1,4 @@
+import multiprocessing
 import os
 import time
 from collections.abc import Callable
@@ -73,6 +74,17 @@ def test_worker_exits_when_idle_and_restarts(pids: Callable[[], list[int]]) -> N
 
     assert backend.estimate(IMAGE) == NoPerson()
     assert pids()[-1] != first
+
+
+def test_worker_killed_while_idle_is_replaced(pids: Callable[[], list[int]]) -> None:
+    backend = worker_backend(record_pid)
+    assert backend.estimate(IMAGE) == NoPerson()
+    (worker,) = (p for p in multiprocessing.active_children() if p.pid == pids()[0])
+    worker.kill()
+    worker.join()
+    assert backend.estimate(IMAGE) == NoPerson()
+    first, second = pids()
+    assert first != second
 
 
 def test_error_ends_the_worker() -> None:
