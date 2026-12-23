@@ -14,10 +14,11 @@ log = logging.getLogger("manikin")
 
 BLENDER_SCRIPT = "manikin_rigify.py"
 
-# Exit codes. The NixOS service restarts only on EXIT_RETRY.
+# Exit codes. The NixOS service does not restart on EXIT_CONFIG or EXIT_SETUP.
+# uvicorn exits with 3 when it cannot listen, such as while the port is in use.
 EXIT_RETRY = 1  # Tailscale is not up yet.
 EXIT_CONFIG = 2  # Bad settings; argparse uses 2 for usage errors too.
-EXIT_SETUP = 3  # Model weights are missing.
+EXIT_SETUP = 4  # Model weights are missing.
 
 
 def main() -> None:

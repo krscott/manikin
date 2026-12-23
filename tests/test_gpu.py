@@ -7,6 +7,7 @@ tests/data/kettlebell.animation.json instead of comparing against them.
 
 import json
 import math
+import multiprocessing
 import os
 import shutil
 import subprocess
@@ -111,13 +112,13 @@ def test_idle_unload_leaves_nothing_on_the_gpu(model_dir: Path) -> None:
     backend = sam_worker_backend(model_dir=model_dir, idle_timeout=0)
     photo = decode_photo((DATA / "kungfu.jpg").read_bytes())
     assert isinstance(photo, Photo)
-    before = gpu_pids()
+    others = set(multiprocessing.active_children())
     assert isinstance(backend.estimate(np.asarray(photo.image)), Pose)
-    assert len(gpu_pids() - before) == 1
+    (worker,) = set(multiprocessing.active_children()) - others
+    assert worker.pid in gpu_pids()
 
     assert backend.unload_if_idle()
-    assert gpu_pids() <= before
-    assert os.getpid() not in before
+    assert gpu_pids().isdisjoint({worker.pid, os.getpid()})
 
 
 @pytest.fixture(scope="module")

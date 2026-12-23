@@ -96,7 +96,7 @@
           pkgs.runCommand "manikin-module-check" { } ''
             grep -q 'ExecStart=.*/bin/manikin --config /etc/manikin/config.toml serve' ${unit}/manikin.service
             grep -q 'User=alice' ${unit}/manikin.service
-            grep -q 'RestartPreventExitStatus=2 3' ${unit}/manikin.service
+            grep -q 'RestartPreventExitStatus=2 4' ${unit}/manikin.service
             grep -q 'port = 9000' ${config}
             touch "$out"
           '';
