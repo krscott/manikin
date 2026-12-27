@@ -95,6 +95,7 @@ def estimate(  # type: ignore[no-untyped-def]
         rest=rest_state(),
         image_points={},
         image_size=(100, 100),
+        bounds=(0, 0, 100, 100),
         camera_offset=np.array(camera_offset),
         focal_length=100.0,
     )

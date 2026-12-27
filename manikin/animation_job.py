@@ -250,13 +250,15 @@ def _estimate(
 ) -> list[Pose | None] | Failed:
     """The pose in each frame of a clip, adding to the job's progress."""
     frames: list[Pose | None] = []
+    previous: Pose | None = None
     for image in read_frames(clip):
         if job.cancelled.is_set():
             return Failed("Cancelled")
-        result = backend.estimate(image)
+        result = backend.estimate(image, previous)
         if isinstance(result, EstimateError):
             return Failed(result.message)
-        frames.append(None if isinstance(result, NoPerson) else result)
+        previous = None if isinstance(result, NoPerson) else result
+        frames.append(previous)
         if isinstance(job.state, Estimating):
             done = job.state.done + 1
             # Containers' frame counts are estimates; never show more than 100%.

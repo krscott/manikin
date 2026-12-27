@@ -176,7 +176,11 @@ def create_app(
         # Backends serialize GPU work themselves; this keeps the event loop free.
         pose = await anyio.to_thread.run_sync(backend.estimate, image)
         if isinstance(pose, NoPerson):
-            return _error(422, "No person found in the photo")
+            return _error(
+                422,
+                "No person found in the photo. Get the whole body in view, and "
+                "move closer if they are small in the picture.",
+            )
         if isinstance(pose, EstimateError):
             return _error(422, pose.message)
 

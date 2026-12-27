@@ -130,6 +130,7 @@ def seen(joints: dict[Joint, Array], stretch: float = 1.0) -> Pose:
         image_points=pixels,
         image_size=SIZE,
         focal_length=ASSUMED_FOCAL,
+        bounds=(0.0, 0.0, float(SIZE[0]), float(SIZE[1])),
     )
 
 

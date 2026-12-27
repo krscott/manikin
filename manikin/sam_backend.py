@@ -21,7 +21,15 @@ from manikin.mhr import (
     pose_from_mhr,
     project,
 )
-from manikin.pose import EstimateError, Joint, NoPerson, Pose, Vec2
+from manikin.person import find_person
+from manikin.pose import (
+    EstimateError,
+    Joint,
+    NoPerson,
+    Pose,
+    Vec2,
+    mostly_out_of_frame,
+)
 from manikin.weights import HF_REPO, HF_REVISION, missing_weights_error
 
 log = logging.getLogger(__name__)
@@ -40,10 +48,11 @@ class SamBackend:
         self._model_dir = model_dir
         self._loaded: _Loaded | None = None
 
-    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image."""
+    def estimate(
+        self, image: np.ndarray, previous: Pose | None
+    ) -> Pose | NoPerson | EstimateError:
         try:
-            return self._load_and_estimate(image)
+            return self._load_and_estimate(image, previous)
         except RuntimeError as e:
             # CUDA context and cuBLAS failures report OOM as a plain RuntimeError.
             if not isinstance(e, torch.OutOfMemoryError) and not any(
@@ -56,13 +65,15 @@ class SamBackend:
                 "Close other GPU apps and try again."
             )
 
-    def _load_and_estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
+    def _load_and_estimate(
+        self, image: np.ndarray, previous: Pose | None
+    ) -> Pose | NoPerson | EstimateError:
         if self._loaded is None:
             loaded = self._load()
             if isinstance(loaded, EstimateError):
                 return loaded
             self._loaded = loaded
-        return _estimate(self._loaded, image)
+        return _estimate(self._loaded, image, previous)
 
     def _load(self) -> _Loaded | EstimateError:
         error = missing_weights_error(self._model_dir)
@@ -121,21 +132,26 @@ class SamBackend:
         return _Loaded(estimator=estimator, rest=rest)
 
 
-def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | NoPerson | EstimateError:
+def _estimate(
+    loaded: _Loaded, image: np.ndarray, previous: Pose | None
+) -> Pose | NoPerson | EstimateError:
     height, width = image.shape[:2]
-    with _quiet():
-        # The first pass covers the whole photo. The second re-runs on the person's
-        # bounds, so a small figure in a large photo still fills the model input.
-        first = loaded.estimator.process_one_image(image, inference_type="body")
-        if not first:
-            return NoPerson()
-        bbox = _bounds(first[0]["pred_keypoints_2d"], width=width, height=height)
-        outputs = loaded.estimator.process_one_image(
-            image, bboxes=bbox, inference_type="body"
+    size = (width, height)
+
+    def estimate(bounds: Array | None) -> dict[str, Any]:
+        outputs: list[dict[str, Any]] = loaded.estimator.process_one_image(
+            image,
+            bboxes=None if bounds is None else bounds[None],
+            inference_type="body",
         )
-    if not outputs:
+        return outputs[0]  # One for each of the bounds.
+
+    bounds = None if previous is None else np.array(previous.bounds)
+    with _quiet():
+        person = find_person(estimate, bounds=bounds)
+    if person is None:
         return NoPerson()
-    out = outputs[0]
+    out = person.output
 
     flip = np.array([1.0, -1.0, -1.0])  # SAM 3D Body camera frame -> MHR frame.
     posed = MhrState(
@@ -149,25 +165,21 @@ def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | NoPerson | EstimateE
         np.stack([positions[j] for j in joints]),
         focal_length=float(out["focal_length"]),
         cam_t=out["pred_cam_t"].astype(np.float64),
-        image_size=(width, height),
+        image_size=size,
     )
     image_points: dict[Joint, Vec2] = {
         joint: (float(x), float(y)) for joint, (x, y) in zip(joints, pixels)
     }
-    return pose_from_mhr(
+    pose = pose_from_mhr(
         posed=posed,
         rest=loaded.rest,
         image_points=image_points,
-        image_size=(width, height),
+        image_size=size,
+        bounds=person.bounds,
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
         focal_length=float(out["focal_length"]),
     )
-
-
-def _bounds(points: Array, *, width: int, height: int) -> Array:
-    low = np.clip(points.min(axis=0), 0, [width, height])
-    high = np.clip(points.max(axis=0), 0, [width, height])
-    return np.array([[low[0], low[1], high[0], high[1]]])
+    return NoPerson() if mostly_out_of_frame(pose) else pose
 
 
 def _numpy(tensor: Any) -> Array:

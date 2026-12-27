@@ -20,6 +20,7 @@ def sample_pose() -> Pose:
         image_points={joint: (10.0 + i, 20.0) for i, joint in enumerate(Joint)},
         image_size=(64, 48),
         focal_length=80.0,
+        bounds=(10.0, 20.0, 40.0, 40.0),
         facing=0.0,
         position=(0.0, 3.0, 1.0),
     )

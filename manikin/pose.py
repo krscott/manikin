@@ -14,6 +14,7 @@ import numpy as np
 
 type Vec2 = tuple[float, float]
 type Vec3 = tuple[float, float, float]
+type Box = tuple[float, float, float, float]
 
 POSE_FORMAT = "manikin-pose"
 POSE_FORMAT_VERSION = 1
@@ -176,6 +177,10 @@ class Pose:
     image_size: tuple[int, int]
     # Pixels the backend assumed when estimating `position`.
     focal_length: float
+    # The box around the person in those pixels as x0, y0, x1, y1, to find them in
+    # the next frame of a clip. It covers fingers and heels, which have no `Joint`,
+    # and can extend past the image.
+    bounds: Box
 
 
 def out_of_frame_joints(pose: Pose) -> list[Joint]:
@@ -185,6 +190,11 @@ def out_of_frame_joints(pose: Pose) -> list[Joint]:
         for joint, (x, y) in pose.image_points.items()
         if not (0 <= x < width and 0 <= y < height)
     ]
+
+
+def mostly_out_of_frame(pose: Pose) -> bool:
+    """Whether the pose is mostly a guess, or invented where there is no person."""
+    return len(out_of_frame_joints(pose)) > len(pose.image_points) * 2 / 3
 
 
 def preview_edges() -> list[tuple[Joint, Joint]]:
@@ -236,8 +246,14 @@ class PoseBackend(Protocol):
     @property
     def loaded(self) -> bool: ...
 
-    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image."""
+    def estimate(
+        self, image: np.ndarray, previous: Pose | None = None
+    ) -> Pose | NoPerson | EstimateError:
+        """Estimate the pose of the person in an upright RGB image.
+
+        For a frame of a clip, `previous` is the person's pose in the frame
+        before, to follow them instead of searching the whole image.
+        """
         ...
 
     def unload_if_idle(self) -> bool:
