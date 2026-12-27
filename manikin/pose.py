@@ -174,6 +174,8 @@ class Pose:
     # Pixel positions in the upright photo, for overlays.
     image_points: Mapping[Joint, Vec2]
     image_size: tuple[int, int]
+    # Pixels the backend assumed when estimating `position`.
+    focal_length: float
 
 
 def out_of_frame_joints(pose: Pose) -> list[Joint]:

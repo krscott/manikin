@@ -56,21 +56,23 @@ def serve(args: argparse.Namespace) -> int:
     backend = sam_worker_backend(
         model_dir=config.model_dir, idle_timeout=config.model_idle_timeout
     )
-    app = create_app(backend=backend, out_dir=config.out_dir)
-    server_config = uvicorn.Config(
-        app,
-        host=listen.bind_host,
-        port=config.port,
-        log_config=None,
-        access_log=False,
+    app = create_app(
+        backend=backend, out_dir=config.out_dir, https_url=listen.https_url
     )
+    server_configs = [
+        uvicorn.Config(
+            app, host=host, port=config.port, log_config=None, access_log=False
+        )
+        for host in listen.bind_hosts
+    ]
     # Exits if the port is in use. The app's startup deletes unfinished videos in
     # out_dir, which may belong to the instance using the port.
-    sock = server_config.bind_socket()
-    log.info("manikin %s: open %s on your phone", __version__, listen.url)
+    sockets = [server_config.bind_socket() for server_config in server_configs]
+    url = listen.https_url or listen.url
+    log.info("manikin %s: open %s on your phone", __version__, url)
     log.info("Saving poses and animations to %s", config.out_dir)
     with contextlib.suppress(KeyboardInterrupt):  # uvicorn re-raises Ctrl-C.
-        uvicorn.Server(server_config).run(sockets=[sock])
+        uvicorn.Server(server_configs[0]).run(sockets=sockets)
     return 0
 
 
@@ -83,8 +85,9 @@ def url(args: argparse.Namespace) -> int:
     listen = _listen(config)
     if listen is None:
         return EXIT_RETRY
-    print(listen.url)
-    segno.make(listen.url).terminal(compact=True)
+    link = listen.https_url or listen.url
+    print(link)
+    segno.make(link).terminal(compact=True)
     return 0
 
 

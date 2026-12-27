@@ -35,11 +35,45 @@
           </label>
         </div>
         <p class="note">For video, keep the phone still, such as on a tripod.</p>
+        <div id="two-cameras" class="group">
+          <h2>Two cameras</h2>
+          <p class="note">
+            Film from two devices about 90° apart for steadier depth. The main camera controls both.
+          </p>
+          <div id="camera-roles" class="actions">
+            <button id="use-main" class="button">Main camera</button>
+            <button id="use-side" class="button">Second camera</button>
+          </div>
+          <p id="camera-https" class="note" hidden></p>
+        </div>
         <div id="video-status" class="status" hidden>
           <p id="video-status-text"></p>
           <button id="video-status-view" class="button">View</button>
         </div>
         <p id="model-note" class="note"></p>
+      </section>
+
+      <section id="cameras" hidden>
+        <p id="camera-status" class="lead" role="status"></p>
+        <div class="views">
+          <figure>
+            <video id="own-view" class="view" autoplay muted playsinline></video>
+            <figcaption class="note">This camera</figcaption>
+          </figure>
+          <figure id="other-figure">
+            <img id="other-view" class="view" alt="" />
+            <figcaption class="note">Second camera</figcaption>
+          </figure>
+        </div>
+        <label class="field">
+          Lens
+          <select id="lens"></select>
+        </label>
+        <p id="camera-error" class="error" role="alert"></p>
+        <div class="actions">
+          <button id="camera-leave" class="button">Cancel</button>
+          <button id="camera-record" class="button primary">Record</button>
+        </div>
       </section>
 
       <section id="trim" hidden>
@@ -50,6 +84,7 @@
           <button id="set-end" class="button">Set end</button>
         </div>
         <p id="trim-span" class="note"></p>
+        <p id="trim-cameras" class="note" role="status"></p>
         <p id="trim-error" class="error" role="alert"></p>
         <div class="actions">
           <button id="trim-cancel" class="button">Cancel</button>

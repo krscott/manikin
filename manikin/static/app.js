@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
+import { openCamera } from "/static/cameras.js";
 
 const COLORS = { L: "#3b82f6", R: "#f97316", C: "#e5e7eb" };
 const MAX_CLIP_SECONDS = 60;
@@ -8,14 +9,17 @@ const POLL_MS = 1000;
 const DEFAULT_SMOOTHING = "light";
 
 const $ = (id) => document.getElementById(id);
-const sections = ["capture", "trim", "processing", "preview", "saved", "failed"];
+const sections = ["capture", "cameras", "trim", "processing", "preview", "saved", "failed"];
 
 // The item being trimmed, processed, or previewed:
 // { kind: "pose" | "animation", id, preview, file?, clipUrl? }
 let current = null;
 let viewer = null;
 let player = null; // Keeps an animation's overlay, 3D view, and slider in step.
-let trim = null; // { file, url, start, end, duration }
+// { file, url, start, end, duration, recording? }; a two-camera recording's
+// { id, sent }, where `sent` resolves once this device's video has arrived.
+let trim = null;
+let camera = null; // This device as one of two cameras.
 let upload = null; // The XMLHttpRequest sending a video, so it can be cancelled.
 
 function show(name) {
@@ -25,6 +29,10 @@ function show(name) {
     player = null;
     viewer?.dispose(); // Release the WebGL context once the preview is gone.
     viewer = null;
+  }
+  if (name !== "cameras") {
+    camera?.close();
+    camera = null;
   }
   if (name !== "trim" && trim) {
     clearVideo($("trim-video"));
@@ -59,6 +67,7 @@ function fail(message) {
 async function refreshModelNote() {
   try {
     const status = await (await fetch("/api/status")).json();
+    showCameraAccess(status.https_url);
     $("model-note").textContent = status.model_loaded
       ? ""
       : "The model loads with the first photo or video, which takes a few extra seconds.";
@@ -110,16 +119,99 @@ function formatTime(seconds) {
   return `${m}:${s}`;
 }
 
-function startTrim(file) {
+// A browser's own recording doesn't say how long it is, so `recording` does.
+function startTrim(file, recording = null) {
   if (!file) return;
   const url = URL.createObjectURL(file);
   show("trim");
-  trim = { file, url, start: 0, end: MAX_CLIP_SECONDS, duration: null };
+  const duration = recording?.duration ?? null;
+  const end = Math.min(MAX_CLIP_SECONDS, duration ?? MAX_CLIP_SECONDS);
+  trim = { file, url, start: 0, end, duration, recording };
+  $("trim-upload").textContent = "Animate";
+  $("trim-cameras").textContent = "";
   $("trim-error").textContent = "";
-  $("trim-upload").disabled = false;
+  $("trim-upload").disabled = recording !== null;
   const video = $("trim-video");
   video.src = url;
   updateTrim();
+  if (recording) followRecording(trim);
+}
+
+// Two cameras: this device records, then trims both videos at once.
+
+function showCameraAccess(httpsUrl) {
+  // Browsers only offer cameras to pages they consider secure.
+  $("camera-roles").hidden = !window.isSecureContext;
+  $("camera-https").hidden = window.isSecureContext;
+  if (window.isSecureContext) return;
+  if (httpsUrl) {
+    const link = Object.assign(document.createElement("a"), { href: httpsUrl, textContent: httpsUrl });
+    $("camera-https").replaceChildren("Browsers need HTTPS for this. Open ", link, " on both devices.");
+  } else {
+    $("camera-https").textContent =
+      "Browsers need HTTPS for this. See “Two cameras” in manikin's README to set it up.";
+  }
+}
+
+function useCamera(role) {
+  show("cameras");
+  camera = openCamera(role, {
+    onRecorded: ({ file, ...recording }) => startTrim(file, recording),
+  });
+}
+
+// Say which videos have arrived, and allow going on with only the main one.
+async function followRecording(shown) {
+  const { id, sent } = shown.recording;
+  const upload = $("trim-upload");
+  const note = $("trim-cameras");
+  note.textContent = "Sending this camera's video…";
+  const error = await sent;
+  if (trim !== shown) return;
+  if (error) {
+    $("trim-error").textContent = error;
+    note.textContent = "";
+    return;
+  }
+  while (trim === shown) {
+    const response = await fetch(`/api/animations/${id}`).catch(() => null);
+    if (trim !== shown) return;
+    if (response?.status === 404) {
+      fail((await response.json()).error);
+      return;
+    }
+    if (response?.ok) {
+      const { received } = await response.json();
+      if (trim !== shown) return;
+      const both = received?.includes("side");
+      note.textContent = both ? "Both videos arrived." : "Waiting for the second camera's video…";
+      upload.textContent = both ? "Animate" : "Use one camera";
+      upload.disabled = false;
+      if (both) return;
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+async function animateRecording({ start, end, recording }) {
+  $("trim-upload").disabled = true;
+  const span = `start=${start.toFixed(3)}&end=${end.toFixed(3)}`;
+  try {
+    const response = await fetch(`/api/recordings/${recording.id}/animate?${span}`, { method: "POST" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+    current = { kind: "animation", id: recording.id };
+    followAnimation(current);
+  } catch (e) {
+    $("trim-error").textContent = e.message;
+    $("trim-upload").disabled = false;
+  }
+}
+
+function cancelTrim() {
+  const recording = trim?.recording;
+  restart({ videoStatus: !recording });
+  if (recording) dismiss({ kind: "animation", id: recording.id }).then(refreshVideoStatus);
 }
 
 function updateTrim() {
@@ -167,6 +259,10 @@ function uploadVideo(file, start, end, onProgress) {
 
 async function submitVideo() {
   const shown = trim;
+  if (shown.recording) {
+    animateRecording(shown);
+    return;
+  }
   if (shown.file.size > MAX_VIDEO_BYTES) {
     $("trim-error").textContent = "The video is larger than 2 GB; choose a shorter one.";
     return;
@@ -604,19 +700,22 @@ async function refreshVideoStatus() {
   if (!status || current || $("capture").hidden) return;
   videoStatus = status;
   const failed = status.state === "failed";
+  const recording = status.state === "recording";
   $("video-status-text").textContent = failed
     ? `Your last video failed: ${status.error}`
+    : recording
+      ? "A two-camera recording is open on its main camera."
     : status.state === "ready"
       ? "Your video is ready to preview."
       : "A video is being processed.";
-  $("video-status-view").textContent = failed ? "Dismiss" : "View";
+  $("video-status-view").textContent = failed ? "Dismiss" : recording ? "Discard" : "View";
   $("video-status").hidden = false;
 }
 
 function viewVideoStatus() {
   const item = { kind: "animation", id: videoStatus.id };
   $("video-status").hidden = true;
-  if (videoStatus.state === "failed") {
+  if (["failed", "recording"].includes(videoStatus.state)) {
     dismiss(item);
     return;
   }
@@ -630,7 +729,7 @@ $("record-input").addEventListener("change", (e) => startTrim(e.target.files[0])
 $("video-input").addEventListener("change", (e) => startTrim(e.target.files[0]));
 $("trim-video").addEventListener("loadedmetadata", (e) => {
   const duration = e.target.duration;
-  if (!trim || !Number.isFinite(duration) || duration <= 0) return;
+  if (!trim || trim.recording || !Number.isFinite(duration) || duration <= 0) return;
   trim.duration = duration;
   trim.end = Math.min(duration, MAX_CLIP_SECONDS);
   updateTrim();
@@ -638,12 +737,16 @@ $("trim-video").addEventListener("loadedmetadata", (e) => {
 $("trim-video").addEventListener("error", () => {
   if (!trim) return;
   // Some browsers can't play every phone format; the server can still read it.
+  if (trim.recording) return;
   $("trim-error").textContent =
     `This browser can't play the video, so the first ${MAX_CLIP_SECONDS} seconds will be used.`;
 });
 $("set-start").addEventListener("click", setTrimStart);
 $("set-end").addEventListener("click", setTrimEnd);
-$("trim-cancel").addEventListener("click", () => restart());
+$("trim-cancel").addEventListener("click", cancelTrim);
+$("use-main").addEventListener("click", () => useCamera("main"));
+$("use-side").addEventListener("click", () => useCamera("side"));
+$("camera-leave").addEventListener("click", () => restart());
 $("trim-upload").addEventListener("click", submitVideo);
 $("cancel-processing").addEventListener("click", discard);
 // Leave a video processing on the server and go back to take photos.

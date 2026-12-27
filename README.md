@@ -79,6 +79,30 @@ For an animation:
    away from the phone, which is the hardest to estimate; compare its levels in
    the 3D view. Then **Accept** or **Retake** the whole animation.
 
+### Two cameras
+
+A second device filming from the side fixes most of the error in movement toward
+and away from the camera, for both the body and the limbs. Any two devices with a
+camera and a current browser work, such as a laptop and a phone. Browsers only
+allow camera access over HTTPS, so first set up [HTTPS](#https).
+
+1. Open manikin's HTTPS address on both devices. Tap **Main camera** on one and
+   **Second camera** on the other, and allow camera access.
+2. Place them about 90° apart around the subject, both still and roughly level.
+   Each device shows both views; check that one person is in both, head to toe.
+3. Tap **Record** on the main camera, which starts both after 3 seconds, and
+   **Stop** when done. Recordings stop by themselves after 3 minutes. Keep both
+   pages open while the videos are sent.
+4. Trim on the main camera, which applies to both videos, then tap **Animate**.
+   If the second video doesn't arrive, tap **Use one camera** to go on without it.
+
+manikin works out where the second camera was from the subject's body, so nothing
+needs calibrating. The preview shows the main camera's video. If the two views
+can't be matched, a warning says why and the animation uses the main camera only.
+Estimating takes twice as long as for one video.
+
+### GPU memory
+
 The model loads with the first photo or video (several seconds) and unloads
 after `model_idle_timeout` seconds without use. It runs in a separate process,
 so manikin uses no GPU memory before the first photo or after unloading. manikin
@@ -137,6 +161,7 @@ manikin reads `$XDG_CONFIG_HOME/manikin/config.toml` (usually
 | `out_dir` | `~/manikin/poses` | Where accepted poses and animations are saved |
 | `host` | tailnet IPv4 | Address to listen on and use in the URL |
 | `port` | `8471` | Port to listen on |
+| `https_port` | none | Port where `tailscale serve` offers manikin over [HTTPS](#https) |
 | `model_dir` | `$XDG_DATA_HOME/manikin/models/sam-3d-body-vith` | SAM 3D Body weights |
 | `model_idle_timeout` | `600` | Seconds without photos or videos before unloading the model |
 
@@ -144,6 +169,23 @@ manikin reads `$XDG_CONFIG_HOME/manikin/config.toml` (usually
 out_dir = "~/blender/poses"
 model_idle_timeout = 300
 ```
+
+### HTTPS
+
+Recording with [two cameras](#two-cameras) needs HTTPS, which `tailscale serve`
+provides. The tailnet must have MagicDNS and
+[HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) enabled, and
+its access policy must let your devices reach the port. Certificates put this
+machine's name in public logs.
+
+1. Set `https_port`, such as `https_port = 8449`. manikin then also listens on
+   `127.0.0.1`, and prints the HTTPS address.
+2. Forward that port to manikin's `port`. The [NixOS module](#nixos-module) does
+   this by itself. Elsewhere, run this once:
+
+   ```sh
+   sudo tailscale serve --bg --https=8449 http://127.0.0.1:8471
+   ```
 
 ## NixOS module
 
@@ -161,6 +203,7 @@ model_idle_timeout = 300
             user = "alice";
             openFirewall = true; # Opens the port on the Tailscale interface only.
             settings.out_dir = "/home/alice/blender/poses";
+            settings.https_port = 8449; # Optional, for two cameras.
           };
         }
       ];
@@ -190,6 +233,7 @@ Each accepted animation is a directory with the same naming:
 
 - `clip.mp4`: the trimmed video, upright, at most 1920 pixels on its longer
   side and 30 frames per second.
+- `side.mp4`, with two cameras: the same span from the second camera.
 - `animation.json`: the clip's `fps`, and one entry in `frames` per frame of
   `clip.mp4`: a pose, or `null` where no person was found.
 
@@ -218,7 +262,8 @@ to a rig. All of this assumes the camera did not move.
 `root` is the raw estimate. `smoothing` is the level chosen in the preview, as
 the standard deviation in seconds of the Gaussian weights for smoothing each
 `root`'s distance from `camera` (0 is off). `camera` is the camera's position in
-the same axes as `root`.
+the same axes as `root`. With two cameras, `root` and the bones already include
+the second camera's correction.
 
 ## Limitations
 
@@ -231,10 +276,11 @@ the same axes as `root`.
   keying every few frames hides most of it. Movement toward or away from the
   camera is the least accurate part of root motion, because it is inferred from
   the subject's apparent size. **Smooth distance** removes its jitter but not
-  slow drift, and softens quick steps. Feet are not locked to the ground and may
+  slow drift, and softens quick steps. [Two cameras](#two-cameras) fix most of
+  both. Feet are not locked to the ground and may
   slide.
-- The page is plain HTTP on the tailnet. Browsers mark it "Not secure", which
-  does not affect the native camera.
+- Without `https_port`, the page is plain HTTP on the tailnet. Browsers mark it
+  "Not secure", which does not affect the native camera.
 
 ## Licensing
 

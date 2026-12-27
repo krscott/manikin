@@ -13,6 +13,14 @@ _Avoid_: frame, landmarks
 A phone video of one person that an **Animation** is estimated from.
 _Avoid_: movie, recording
 
+**Main clip**:
+The **Clip** from the camera that controls a two-camera recording. It supplies the **Preview** and the bones' twist.
+_Avoid_: primary, first camera
+
+**Side clip**:
+The **Clip** of the same movement from the second camera. It only corrects the **Main clip**'s **Poses**.
+_Avoid_: secondary, reference video
+
 **Animation**:
 The **Poses** estimated from a **Clip**, each at its time in the clip.
 _Avoid_: clip, sequence, mocap
@@ -39,7 +47,7 @@ What Accept writes: the original photo, the pose file, and an overlay image, kep
 _Avoid_: export, capture, take
 
 **Saved animation**:
-What Accept writes for an **Animation**: the trimmed **Clip** and the animation file, kept together under one name.
+What Accept writes for an **Animation**: the trimmed **Clip** or clips and the animation file, kept together under one name.
 _Avoid_: export, capture, take
 
 **Character space**:

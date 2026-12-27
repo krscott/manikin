@@ -160,6 +160,7 @@ def _estimate(loaded: _Loaded, image: np.ndarray) -> Pose | NoPerson | EstimateE
         image_points=image_points,
         image_size=(width, height),
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
+        focal_length=float(out["focal_length"]),
     )
 
 

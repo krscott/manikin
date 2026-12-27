@@ -187,6 +187,7 @@ def pose_from_mhr(
     image_points: Mapping[Joint, Vec2],
     image_size: tuple[int, int],
     camera_offset: Array,
+    focal_length: float,
 ) -> Pose:
     """Convert posed MHR state to a pose.
 
@@ -211,7 +212,7 @@ def pose_from_mhr(
         bones[bone] = (direction, reference)
 
     pelvis_forward = _TO_CHARACTER @ bones[Bone.PELVIS][1]
-    facing = _facing(pelvis_forward)
+    facing = facing_angle(pelvis_forward)
     to_character = rotation_z(-facing) @ _TO_CHARACTER
     pelvis = posed_joints[Joint.PELVIS]
     return Pose(
@@ -228,6 +229,7 @@ def pose_from_mhr(
         },
         image_points=image_points,
         image_size=image_size,
+        focal_length=focal_length,
         facing=facing,
         position=_vec3(_TO_CHARACTER @ (pelvis + camera_offset)),
     )
@@ -244,7 +246,7 @@ def project(
     return projected
 
 
-def _facing(pelvis_forward: Array) -> float:
+def facing_angle(pelvis_forward: Array) -> float:
     """Angle of the pelvis's forward direction about +Z, from -Y toward +X.
 
     A still pose drops it because the subject's yaw relative to the camera is

@@ -23,6 +23,7 @@ def test_defaults_without_config_file(home: Path) -> None:
         out_dir=home / "manikin" / "poses",
         host=None,
         port=DEFAULT_PORT,
+        https_port=None,
         model_dir=home / ".local/share/manikin/models/sam-3d-body-vith",
         model_idle_timeout=DEFAULT_IDLE_TIMEOUT,
     )
@@ -56,6 +57,8 @@ def test_file_then_overrides(home: Path) -> None:
         ("colour = 1\n", "Unknown setting(s)"),
         ("port = 0\n", "port"),
         ('port = "80"\n', "port"),
+        ("https_port = 0\n", "https_port"),
+        ("port = 9000\nhttps_port = 9000\n", "different from port"),
         ("model_idle_timeout = 0\n", "model_idle_timeout"),
         ('host = ""\n', "host"),
         ("port = \n", "Invalid TOML"),

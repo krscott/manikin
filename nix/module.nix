@@ -8,7 +8,11 @@ self:
 let
   cfg = config.services.manikin;
   settingsFormat = pkgs.formats.toml { };
-  configFile = settingsFormat.generate "manikin.toml" cfg.settings;
+  # TOML has no null, so unset settings are left out.
+  configFile = settingsFormat.generate "manikin.toml" (
+    lib.filterAttrs (_: value: value != null) cfg.settings
+  );
+  tailscale = lib.getExe config.services.tailscale.package;
 in
 {
   options.services.manikin = {
@@ -44,6 +48,17 @@ in
           type = lib.types.ints.between 1 65535;
           default = 8471;
           description = "Port to listen on.";
+        };
+        options.https_port = lib.mkOption {
+          type = lib.types.nullOr (lib.types.ints.between 1 65535);
+          default = null;
+          example = 8449;
+          description = ''
+            Port on which to offer manikin over HTTPS with `tailscale serve`.
+            Browsers require HTTPS for camera access, which recording with two
+            cameras needs. The tailnet must have MagicDNS and HTTPS certificates
+            enabled, and its policy must allow the port.
+          '';
         };
       };
       default = { };
@@ -85,6 +100,19 @@ in
         RestartPreventExitStatus = "2 4";
         # manikin replaces a pose worker killed to free memory.
         OOMPolicy = "continue";
+      };
+    };
+
+    systemd.services.manikin-https = lib.mkIf (cfg.settings.https_port != null) {
+      description = "manikin over Tailscale HTTPS";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "tailscaled.service" ];
+      after = [ "tailscaled.service" ];
+      serviceConfig = {
+        # In the foreground, so stopping the unit stops serving.
+        ExecStart = "${tailscale} serve --yes --https=${toString cfg.settings.https_port} http://127.0.0.1:${toString cfg.settings.port}";
+        Restart = "always"; # Tailscale may not be connected yet.
+        RestartSec = 10;
       };
     };
 

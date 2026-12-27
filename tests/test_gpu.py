@@ -124,7 +124,7 @@ def kettlebell(
     backend: WorkerBackend, tmp_path_factory: pytest.TempPathFactory
 ) -> Animation:
     job = AnimationJob(tmp_path_factory.mktemp("job"))
-    shutil.copy(VIDEO, job.source)
+    shutil.copy(VIDEO, job.source())
     process_clip(job, backend, start=0, end=60, clock=time.monotonic)
     assert isinstance(job.state, Ready), job.state
     return job.state.animation

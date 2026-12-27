@@ -9,6 +9,7 @@
   pillow,
   python-multipart,
   sam-3d-body,
+  scipy,
   segno,
   setproctitle,
   setuptools,
@@ -31,6 +32,7 @@ buildPythonPackage {
     pillow
     python-multipart
     sam-3d-body
+    scipy
     segno
     setproctitle
     starlette
