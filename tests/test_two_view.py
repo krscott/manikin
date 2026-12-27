@@ -10,7 +10,7 @@ import pytest
 from manikin.animation import Animation, animated_poses, raw_motion
 from manikin.mhr import Array, facing_angle, rotation_z
 from manikin.pose import SKELETON, Bone, BoneFrame, Joint, Pose
-from manikin.root_motion import SMOOTHINGS
+from manikin.root_motion import smooth
 from manikin.two_view import Combined, MatchError, View, combine_views
 
 FPS = 15
@@ -346,7 +346,7 @@ def test_planted_foot_drifts_less_than_half_as_much() -> None:
     def drift(poses: Sequence[Pose | None]) -> float:
         animation = Animation(fps=FPS, frames=poses)
         animated = animated_poses(animation)
-        roots = SMOOTHINGS["smooth"].apply(raw_motion(animation, animated))
+        roots = smooth(raw_motion(animation, animated))
         foot = np.array(
             [
                 np.array(pose.joints[Joint.BALL_L]) - pose.root + root
