@@ -579,11 +579,13 @@ async function accept() {
   const buttons = [$("accept"), $("retake")];
   for (const b of buttons) b.disabled = true;
   $("accept-error").textContent = "";
+  const choices = { name: $("pose-name").value.trim() };
+  if (current.kind === "animation") choices.smoothing = chosenSmoothing();
   try {
     const response = await fetch(`${apiPath(current)}/accept`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("pose-name").value.trim(), smoothing: chosenSmoothing() }),
+      body: JSON.stringify(choices),
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 404) {

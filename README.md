@@ -209,14 +209,15 @@ The subject's yaw relative to the camera is removed; lean is kept, assuming the
 phone was held roughly level. `version` changes whenever the format changes
 incompatibly.
 
-An animation's poses use the same `bones`, but keep the subject's turns
-relative to the first pose, which faces -Y. Each pose's `roots` hold the root
-motion from each smoothing, in meters in the same axes. A root is how far the
-midpoint of the hip joints is from standing: X and Y from where it was in the
-first pose, and Z from the subject's standing hip height above the ground. A clip that starts crouched therefore stays on the
-ground. manikin finds the ground from the lowest foot points over the clip.
-`leg_length` is the subject's hip-to-ankle length in meters, for scaling `roots`
-to a rig. All of this assumes the camera did not move.
+An animation's poses use the same `bones`, but keep the subject's turns relative
+to the first pose, which faces -Y. Each pose's `roots` hold the root motion from
+each smoothing, in meters in the same axes. A root is how far the midpoint of
+the hip joints is from standing: X and Y from where it was in the first pose,
+and Z from the subject's standing hip height above the ground. A clip that
+starts crouched therefore stays on the ground. manikin finds the ground from the
+lowest foot points over the clip. `leg_length` is the subject's hip-to-ankle
+length in meters, for scaling `roots` to a rig. All of this assumes the camera
+did not move.
 
 `smoothing` names the smoothing chosen in the preview, and `smoothings` has the
 label and description of each one. `off` is the raw estimate. The others change

@@ -129,7 +129,7 @@ rebuild manikin against the host's nixpkgs.
   both.
 - `SMOOTHINGS` in `manikin/root_motion.py` is the only list of smoothings. The
   preview, the server, and the add-on's import options follow it, so don't name
-  smoothings elsewhere in code.
+  smoothings elsewhere in code, except `off`, the raw motion.
 - Spine ORG bones in a Rigify rig are rigidly parented to tweak bones, so the
   add-on measures the spine on DEF bones. It corrects each control iteratively
   because Rigify's spine controls each move parts of two segments.

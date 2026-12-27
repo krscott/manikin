@@ -1,5 +1,6 @@
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -147,13 +148,49 @@ def test_hold_feet_keeps_planted_feet_still() -> None:
 
 def test_hold_feet_without_plants_only_smooths() -> None:
     noise: Array = 0.02 * np.cos(np.pi * np.arange(60))
-    raw, hips, _ = misjudged_walk(noise)
+    raw, _, _ = misjudged_walk(noise)
     footless = motion(raw_roots(raw))
-    held = hold_feet(footless)
-    assert roughness(raw_roots(footless)) > 0.05
-    assert roughness(held) < 0.005
-    truth = np.linalg.norm(hips - CAMERA_AT, axis=1)
-    assert distances(held) == pytest.approx(truth, abs=0.03)
+    assert hold_feet(footless) == smooth(footless)
+
+
+def test_hold_feet_keeps_hops_between_plants() -> None:
+    # 0.4 s on both feet, then 0.4 s in the air, 0.6 m toward or away from the camera.
+    roots: list[Vec3] = []
+    feet: list[dict[Joint, Vec3]] = []
+    for i in range(96):
+        flight = max(0.0, i % 24 - 12) / 12
+        y = 0.6 * (flight if i // 24 % 2 == 0 else 1 - flight)
+        z = 0.8 * flight * (1 - flight)
+        roots.append((0.0, y, z))
+        feet.append({LEFT: (0.1, y, GROUND + z), RIGHT: (-0.1, y, GROUND + z)})
+    raw = motion(roots, feet)
+    assert find_plants(raw)
+    travel = np.ptp([root[1] for root in hold_feet(raw) if root is not None])
+    assert travel > 0.45
+
+
+@pytest.mark.parametrize("height", [0.3, 1.0])
+def test_hold_feet_keeps_the_length_of_a_walk_from_any_camera_height(
+    height: float,
+) -> None:
+    """A foot stepping away from a low camera barely moves across the view."""
+    speed, stride_frames, stance_frames = 1.2, 30, 18
+    roots: list[Vec3] = []
+    feet: list[dict[Joint, Vec3]] = []
+    for i in range(120):
+        roots.append((0.0, speed * i / FPS, 0.0))
+        at: dict[Joint, Vec3] = {}
+        for foot, x, offset in ((LEFT, 0.1, 0), (RIGHT, -0.1, 15)):
+            stride, frame = divmod(i + offset, stride_frames)
+            swing = max(0, frame - stance_frames) / (stride_frames - stance_frames)
+            start = speed * (stride * stride_frames - offset + 9) / FPS
+            y = start + swing * speed * stride_frames / FPS
+            at[foot] = (x, y, GROUND + 0.08 * math.sin(math.pi * swing))
+        feet.append(at)
+    raw = replace(motion(roots, feet), camera=(0.0, -4.0, GROUND + height))
+    assert find_plants(raw)
+    held = [root[1] for root in hold_feet(raw) if root is not None]
+    assert held == pytest.approx([root[1] for root in roots], abs=0.1)
 
 
 @pytest.mark.parametrize("name", ["smooth", "hold_feet"])

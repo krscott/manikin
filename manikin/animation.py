@@ -112,8 +112,11 @@ def camera_position(animation: Animation) -> Vec3:
     return (float(x), float(y), -_ground(animation) - _standing_height(animation))
 
 
-def raw_motion(animation: Animation) -> RawMotion:
-    """What the smoothings work from. Requires at least one pose."""
+def raw_motion(animation: Animation, poses: Sequence[AnimatedPose | None]) -> RawMotion:
+    """What the smoothings work from.
+
+    `poses` are the `animated_poses`, at least one of which isn't None.
+    """
     standing = _standing_height(animation)
 
     def in_root_axes(joint: Vec3) -> Vec3:
@@ -137,7 +140,7 @@ def raw_motion(animation: Animation) -> RawMotion:
         ground=-standing,
         frames=[
             None if pose is None or animated is None else frame(pose, animated)
-            for pose, animated in zip(animation.frames, animated_poses(animation))
+            for pose, animated in zip(animation.frames, poses)
         ],
     )
 
@@ -216,7 +219,8 @@ def animation_file(
     of the others, so each frame has a root for every one of them.
     Requires at least one pose.
     """
-    motion = raw_motion(animation)
+    poses = animated_poses(animation)
+    motion = raw_motion(animation, poses)
     roots = {name: each.apply(motion) for name, each in SMOOTHINGS.items()}
     return {
         "format": ANIMATION_FORMAT,
@@ -244,7 +248,7 @@ def animation_file(
                     "bones": bones_json(pose.bones),
                 }
             )
-            for i, pose in enumerate(animated_poses(animation))
+            for i, pose in enumerate(poses)
         ],
     }
 
@@ -252,7 +256,7 @@ def animation_file(
 def preview_json(animation: Animation) -> dict[str, Any]:
     """What the phone shows. Requires at least one pose."""
     poses = animated_poses(animation)
-    motion = raw_motion(animation)
+    motion = raw_motion(animation, poses)
     planted: list[list[str]] = [[] for _ in poses]
     for plant in find_plants(motion):
         for i in plant.frames:

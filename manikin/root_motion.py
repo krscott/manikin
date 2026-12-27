@@ -5,7 +5,8 @@ it is far noisier than the rest of the movement. Each smoothing changes only tha
 distance, and keeps the hips in line with the same point in the video.
 
 `SMOOTHINGS` is the only list of them. The preview, the server, `animation.json`,
-and the Blender add-on's import options all follow it.
+and the Blender add-on's import options all follow it. Keep "off" in it: it is how
+`animation.json` holds the raw root motion.
 """
 
 import math
@@ -77,16 +78,20 @@ def smooth(motion: RawMotion) -> Roots:
     return _at_distances(motion, fitted)
 
 
-# A planted foot moves slower than this across the view, in m/s, and is lower than
-# this above the ground, in meters, for at least this long, in seconds.
-PLANT_SPEED = 0.35
+# A planted foot is lower than this above the ground, in meters, for at least this
+# long, in seconds.
 PLANT_HEIGHT = 0.15
 PLANT_SECONDS = 0.12
+# It also moves slower than these, in m/s. Across the view, speed is reliable. Along
+# the ground it includes the misjudged distance, so only a clear step counts: seen
+# from a low camera, a foot stepping toward it barely moves across the view.
+PLANT_SPEED_ACROSS_VIEW = 0.35
+PLANT_SPEED_ALONG_GROUND = 1.3
 
-# How strongly `hold_feet` keeps to the estimated distances and avoids changes of
-# speed, relative to keeping planted feet still.
-KEEP_DISTANCE = 0.05
-KEEP_SPEED = 6.0  # At 30 fps.
+# How strongly `hold_feet` avoids large and sudden corrections, relative to keeping
+# planted feet still.
+SMALL_CORRECTION = 0.05
+GRADUAL_CORRECTION = 8.0  # At 30 fps.
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,10 +107,11 @@ def find_plants(motion: RawMotion) -> list[Plant]:
     The camera is still, so a planted foot also stays still in the picture. That
     barely depends on the estimated distance, which is what plants correct.
     """
+    steadied = _steadied(motion)
     shortest = max(2, round(PLANT_SECONDS * motion.fps))
     plants: list[Plant] = []
     for foot in (Joint.BALL_L, Joint.BALL_R):
-        planted = _planted(motion, foot)
+        planted = _planted(motion, foot, steadied)
         start = 0
         for i in range(len(planted) + 1):
             if i < len(planted) and planted[i]:
@@ -117,40 +123,41 @@ def find_plants(motion: RawMotion) -> list[Plant]:
 
 
 def hold_feet(motion: RawMotion) -> Roots:
-    """Choose the distances that keep each planted foot closest to one place.
+    """Correct the distances from `smooth` to keep each planted foot in place.
 
     That place is the average of the foot's positions over the plant. All
-    distances are solved for together, by least squares, so that they also stay
-    near the estimates and change speed gradually. Without plants, this only
-    smooths.
+    corrections are solved for together, by least squares, so that they also stay
+    small and change gradually. Without plants, they are zero.
     """
-    present, rays, distances = _sight_lines(motion)
-    if len(present) < 3:
-        return raw_roots(motion)
-    # Also solve for the distances in gaps, to join the movement on both sides.
+    steadied = _steadied(motion)
+    plants = find_plants(motion)
+    if not plants:
+        return raw_roots(steadied)
+    present, rays, distances = _sight_lines(steadied)
+    # Also solve for corrections in gaps, to join the ones on both sides.
     first = int(present[0])
     count = int(present[-1]) - first + 1
-    # Accumulate the normal equations: a @ solution = b.
+    # Accumulate the normal equations: a @ corrections = b.
     a = np.zeros((count, count))
     b = np.zeros(count)
-    at = present - first
-    a[at, at] = KEEP_DISTANCE**2
-    b[at] = KEEP_DISTANCE**2 * distances
-    bends = np.diff(np.eye(count), 2, axis=0) * KEEP_SPEED * (motion.fps / 30) ** 2
-    a += bends.T @ bends
+    a[present - first, present - first] = SMALL_CORRECTION**2
+    bends = np.diff(np.eye(count), 2, axis=0) * (motion.fps / 30) ** 2
+    a += GRADUAL_CORRECTION**2 * bends.T @ bends
     index = {int(frame): i for i, frame in enumerate(present)}
-    for plant in find_plants(motion):
-        frames = [f for i in plant.frames if (f := motion.frames[i]) is not None]
-        ray = rays[[index[i] for i in plant.frames]]
-        from_hips = np.array([np.subtract(f.feet[plant.foot], f.root) for f in frames])
-        n = len(frames)
-        deviation = np.eye(n) - 1 / n  # From the plant's average.
+    for plant in plants:
+        frames = [f for i in plant.frames if (f := steadied.frames[i]) is not None]
+        plant_rays = rays[[index[i] for i in plant.frames]]
+        # Only movement toward or away from the camera can be corrected.
+        away = plant_rays[:, :2].mean(axis=0)
+        away /= np.linalg.norm(away)
+        feet = np.array([f.feet[plant.foot][:2] for f in frames]) @ away
+        reach = plant_rays[:, :2] @ away  # A foot's movement per correction.
         rows = np.array(plant.frames) - first
-        for axis in (0, 1):  # Along the ground.
-            moved = deviation * ray[:, axis]
-            a[np.ix_(rows, rows)] += moved.T @ moved
-            b[rows] -= moved.T @ from_hips[:, axis]
-    return _at_distances(motion, np.linalg.solve(a, b)[at])
+        deviation = np.eye(len(frames)) - 1 / len(frames)  # From the average.
+        a[np.ix_(rows, rows)] += reach[:, None] * deviation * reach
+        b[rows] -= reach * (feet - feet.mean())
+    corrections = np.linalg.solve(a, b)[present - first]
+    return _at_distances(steadied, distances + corrections)
 
 
 SMOOTHINGS: Mapping[str, Smoothing] = {
@@ -184,32 +191,55 @@ def _at_distances(motion: RawMotion, distances: Array) -> Roots:
     return roots
 
 
-def _planted(motion: RawMotion, foot: Joint) -> list[bool]:
-    """Whether the foot is slow and low enough in each frame."""
-    camera: Array = np.array(motion.camera)
+def _steadied(motion: RawMotion) -> RawMotion:
+    """The motion with `smooth` applied to the whole body."""
+    return RawMotion(
+        fps=motion.fps,
+        camera=motion.camera,
+        ground=motion.ground,
+        frames=[
+            None if frame is None or root is None else _moved(frame, root)
+            for frame, root in zip(motion.frames, smooth(motion))
+        ],
+    )
 
-    def speed(i: int, j: int) -> float | None:
-        """Across the view between two frames, or None if either lacks the foot."""
+
+def _moved(frame: RawFrame, root: Vec3) -> RawFrame:
+    """The frame with the whole body moved to put the hips at `root`."""
+    x, y, z = (new - old for new, old in zip(root, frame.root))
+    feet = {foot: (at[0] + x, at[1] + y, at[2] + z) for foot, at in frame.feet.items()}
+    return RawFrame(root=root, feet=feet)
+
+
+def _planted(motion: RawMotion, foot: Joint, steadied: RawMotion) -> list[bool]:
+    """Whether the foot is slow and low enough in each frame."""
+
+    def moves(i: int, j: int) -> bool | None:
+        """Whether it moves between two frames, or None if either lacks the foot."""
         if not (0 <= i and j < len(motion.frames)):
             return None
         a, b = motion.frames[i], motion.frames[j]
-        if a is None or b is None or foot not in a.feet or foot not in b.feet:
+        c, d = steadied.frames[i], steadied.frames[j]
+        if a is None or b is None or c is None or d is None:
             return None
-        rays: Array = np.array([a.feet[foot], b.feet[foot]]) - camera
+        if foot not in a.feet or foot not in b.feet:
+            return None
+        rays: Array = np.array([a.feet[foot], b.feet[foot]]) - np.array(motion.camera)
         distances = np.linalg.norm(rays, axis=1)
         directions = rays / distances[:, None]
-        turned = math.dist(directions[0], directions[1])
-        return turned * float(distances.mean()) * motion.fps
+        across = math.dist(directions[0], directions[1]) * float(distances.mean())
+        along = math.dist(c.feet[foot][:2], d.feet[foot][:2])
+        return (
+            across * motion.fps >= PLANT_SPEED_ACROSS_VIEW
+            or along * motion.fps >= PLANT_SPEED_ALONG_GROUND
+        )
 
     def planted(i: int) -> bool:
         frame = motion.frames[i]
         if frame is None or foot not in frame.feet:
             return False
-        speeds = [s for s in (speed(i - 1, i), speed(i, i + 1)) if s is not None]
-        return (
-            frame.feet[foot][2] - motion.ground < PLANT_HEIGHT
-            and bool(speeds)
-            and max(speeds) < PLANT_SPEED
-        )
+        steps = [m for m in (moves(i - 1, i), moves(i, i + 1)) if m is not None]
+        low = frame.feet[foot][2] - motion.ground < PLANT_HEIGHT
+        return low and bool(steps) and not any(steps)
 
     return [planted(i) for i in range(len(motion.frames))]

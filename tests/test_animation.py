@@ -99,11 +99,11 @@ def test_a_crouched_start_stays_on_the_ground(standing: Pose, crouched: Pose) ->
 def test_animation_file(standing: Pose) -> None:
     animation = Animation(fps=30, frames=[standing, None, standing])
     document = animation_file(
-        animation, smoothing="smooth", backend="fake", manikin_version="0"
+        animation, smoothing="off", backend="fake", manikin_version="0"
     )
     assert document["format"] == ANIMATION_FORMAT
     assert document["fps"] == 30
-    assert document["smoothing"] == "smooth"
+    assert document["smoothing"] == "off"
     assert set(document["smoothings"]) == set(SMOOTHINGS)
     frames = document["frames"]
     assert len(frames) == 3
@@ -158,7 +158,7 @@ def test_preview_smoothings_and_planted_feet(standing: Pose) -> None:
     assert preview["default_smoothing"] in preview["smoothings"]
     shifts = {name: each["shifts"] for name, each in preview["smoothings"].items()}
     assert shifts["off"] == [[0, 0, 0]] * 30 + [None]
-    for name in ("smooth", "hold_feet"):
+    for name in SMOOTHINGS.keys() - {"off"}:
         # The error is along camera Y, which is the character's Y here.
         assert abs(shifts[name][15][1]) == pytest.approx(0.01, abs=0.002)
         assert shifts[name][15][::2] == pytest.approx([0, 0])
@@ -167,9 +167,8 @@ def test_preview_smoothings_and_planted_feet(standing: Pose) -> None:
 
 def test_feet_outside_the_picture_are_left_out(standing: Pose) -> None:
     points = {**standing.image_points, Joint.BALL_L: (10.0, 48.0)}
-    motion = raw_motion(
-        Animation(fps=30, frames=[replace(standing, image_points=points), None])
-    )
+    animation = Animation(fps=30, frames=[replace(standing, image_points=points), None])
+    motion = raw_motion(animation, animated_poses(animation))
     frame, gap = motion.frames
     assert frame is not None and gap is None
     assert set(frame.feet) == {Joint.BALL_R}

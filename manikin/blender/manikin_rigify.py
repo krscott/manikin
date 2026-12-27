@@ -318,9 +318,11 @@ def apply_animation(
         for offset, index in zip(offsets, nearest)
         if frames[index] is not None
     ]
-    # Before removing any keys, so this error leaves the rig unchanged.
+    # Before removing any keys, so these errors leave the rig unchanged.
     if not samples:
         raise PoseError("No poses fall on the keyed frames; use a smaller key step")
+    if smoothing not in document["smoothings"]:
+        raise PoseError(f"The file has no smoothing named {smoothing!r}; choose again")
 
     channels = {
         (control, path)
