@@ -8,7 +8,7 @@ import shutil
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from importlib.resources import files
 from pathlib import Path
@@ -18,6 +18,7 @@ import anyio
 import numpy as np
 from anyio.abc import TaskGroup
 from starlette.applications import Starlette
+from starlette.convertors import Convertor, register_url_convertor
 from starlette.datastructures import MutableHeaders, UploadFile
 from starlette.middleware import Middleware
 from starlette.requests import ClientDisconnect, Request
@@ -32,10 +33,12 @@ from manikin.animation_job import (
     AnimationJob,
     Failed,
     Ready,
+    Recording,
     Saving,
     Trimming,
     process_clip,
 )
+from manikin.cameras import Cameras, Role
 from manikin.clip import MAX_CLIP_SECONDS
 from manikin.photo import Photo, PhotoError, decode_photo
 from manikin.pose import (
@@ -65,6 +68,9 @@ PENDING_TTL = 30 * 60.0
 # It blocks new videos meanwhile; the start page offers to view it.
 ANIMATION_TTL = 24 * 60 * 60.0
 HOUSEKEEPING_INTERVAL = 30.0
+MAX_VIEW_BYTES = 1024 * 1024
+RECORDING_COUNTDOWN = 3.0
+MAX_RECORDING_SECONDS = 180.0
 MISSING_POSE = (
     "This pose is no longer waiting: it was already saved, or it expired. "
     "Take the photo again if it isn't in your poses folder."
@@ -75,8 +81,26 @@ MISSING_ANIMATION = (
 )
 BUSY = (
     "Another video is still being processed or waiting in its preview. "
-    "View it on the start page, then Accept or Retake it."
+    "Go to the start page to view or discard it."
 )
+
+ROLE_TAKEN = {
+    Role.MAIN: "Another device is already the main camera. Close manikin there first.",
+    Role.SIDE: "Another device is already the second camera. Close manikin there first.",
+}
+
+
+class _RoleConvertor(Convertor[Role]):
+    regex = "|".join(Role)
+
+    def convert(self, value: str) -> Role:
+        return Role(value)
+
+    def to_string(self, value: Role) -> str:
+        return value.value
+
+
+register_url_convertor("role", _RoleConvertor())
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -94,11 +118,14 @@ def create_app(
     out_dir: Path,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = datetime.now,
+    https_url: str | None = None,
 ) -> Starlette:
+    """`https_url` is where browsers allow the camera access that two cameras need."""
     pending: dict[str, PendingPose] = {}
     # At most one video at a time: being uploaded, processed, or previewed.
     job: AnimationJob | None = None
     tasks: TaskGroup | None = None
+    cameras = Cameras(clock)
 
     def expire_pending() -> None:
         t = clock()
@@ -106,6 +133,9 @@ def create_app(
             del pending[key]
         if job is not None and isinstance(job.state, Ready):
             if job.state.finished < t - ANIMATION_TTL:
+                discard_job()
+        elif job is not None and isinstance(job.state, Recording):
+            if job.state.created < t - PENDING_TTL:
                 discard_job()
 
     def discard_job() -> None:
@@ -125,7 +155,7 @@ def create_app(
         return FileResponse(STATIC_DIR / "index.html")
 
     async def status(_: Request) -> Response:
-        return JSONResponse({"model_loaded": backend.loaded})
+        return JSONResponse({"model_loaded": backend.loaded, "https_url": https_url})
 
     async def create_pose(request: Request) -> Response:
         # Reject oversized uploads before Starlette spools them to disk.
@@ -217,7 +247,7 @@ def create_app(
             return _error(500, staging.message)
         new = job = AnimationJob(staging)
         try:
-            received = await _receive_video(request, new.source, new.cancelled)
+            received = await _receive_video(request, new.source(), new.cancelled)
         except BaseException:
             if job is new:  # Don't leave the slot taken by a dead upload.
                 discard_job()
@@ -228,19 +258,144 @@ def create_app(
             discard_job()
             return received
 
-        start, end = span
-        new.state = Trimming()  # The upload is done; report the next step.
+        start_processing(new, *span)
+        return JSONResponse(new.status_json())
+
+    def start_processing(started: AnimationJob, start: float, end: float) -> None:
+        assert tasks is not None, "the app's lifespan has not started"
+        started.state = Trimming()  # The uploads are done; report the next step.
 
         async def run() -> None:
             await anyio.to_thread.run_sync(
-                lambda: process_clip(new, backend, start=start, end=end, clock=clock),
+                lambda: process_clip(
+                    started, backend, start=start, end=end, clock=clock
+                ),
                 abandon_on_cancel=True,
             )
-            if isinstance(new.state, Failed):
-                shutil.rmtree(new.staging, ignore_errors=True)
+            if isinstance(started.state, Failed):
+                shutil.rmtree(started.staging, ignore_errors=True)
 
         tasks.start_soon(run)
-        return JSONResponse(new.status_json())
+
+    async def server_clock(_: Request) -> Response:
+        return JSONResponse({"now": _clock_ms()})
+
+    async def report_camera(request: Request) -> Response:
+        """A camera page's heartbeat; the reply tells it what to do."""
+        role: Role = request.path_params["role"]
+        device = await _read_text(request, "device")
+        if isinstance(device, Response):
+            return device
+        state = await _read_text(request, "state")
+        if isinstance(state, Response):
+            return state
+        expire_pending()
+        if not cameras.report(role, device=device, state=state):
+            return _error(409, ROLE_TAKEN[role])
+        other = cameras.get(role.other)
+        recording = job if job and isinstance(job.state, Recording) else None
+        return JSONResponse(
+            {
+                "other": other.state if other else None,
+                "recording": recording.status_json() if recording else None,
+            }
+        )
+
+    async def leave_camera(request: Request) -> Response:
+        cameras.leave(
+            request.path_params["role"],
+            device=request.query_params.get("device", ""),
+        )
+        return Response(status_code=204)
+
+    async def put_camera_view(request: Request) -> Response:
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_VIEW_BYTES:
+                return _error(413, "The camera's picture is too large")
+        role: Role = request.path_params["role"]
+        device = request.query_params.get("device", "")
+        if not cameras.set_view(role, bytes(data), device=device):
+            return _error(409, ROLE_TAKEN[role])
+        return Response(status_code=204)
+
+    async def get_camera_view(request: Request) -> Response:
+        view = cameras.view(request.path_params["role"])
+        if view is None:
+            return Response(status_code=204)
+        return Response(view, media_type="image/jpeg")
+
+    async def create_recording(_: Request) -> Response:
+        """Start both cameras together, after a countdown."""
+        nonlocal job
+        expire_pending()
+        if job is not None and not isinstance(job.state, Failed):
+            return _error(409, BUSY)
+        if not cameras.ready:
+            return _error(409, "Both cameras must be ready before recording")
+        discard_job()
+        staging = make_staging_dir(out_dir)
+        if isinstance(staging, SaveError):
+            return _error(500, staging.message)
+        start = _clock_ms() + RECORDING_COUNTDOWN * 1000
+        stop = start + MAX_RECORDING_SECONDS * 1000
+        job = AnimationJob(staging, Recording(created=clock(), start=start, stop=stop))
+        return JSONResponse(job.status_json())
+
+    def current_recording(request: Request) -> tuple[AnimationJob, Recording] | None:
+        found = current_job(request)
+        if found is None or not isinstance(found.state, Recording):
+            return None
+        return found, found.state
+
+    async def stop_recording(request: Request) -> Response:
+        found = current_recording(request)
+        if found is None:
+            return _error(404, MISSING_ANIMATION)
+        recorded, state = found
+        recorded.state = replace(state, stop=min(state.stop, _clock_ms()))
+        return JSONResponse(recorded.status_json())
+
+    async def upload_recording(request: Request) -> Response:
+        """Receive one camera's whole video as the request body."""
+        role: Role = request.path_params["role"]
+        found = current_recording(request)
+        if found is None:
+            return _error(404, MISSING_ANIMATION)
+        recorded, _ = found
+        try:
+            started = float(request.query_params.get("started", ""))
+        except ValueError:
+            started = math.nan
+        if not math.isfinite(started):
+            return _error(400, "Send when the video started, in milliseconds")
+        # Only a complete video gets its real name; the user may stop waiting.
+        partial = recorded.source(role).with_suffix(f".{secrets.token_hex(4)}")
+        received = await _receive_video(request, partial, recorded.cancelled)
+        if received is not None:
+            partial.unlink(missing_ok=True)
+            return received
+        if job is not recorded or not isinstance(recorded.state, Recording):
+            partial.unlink(missing_ok=True)
+            return _error(404, MISSING_ANIMATION)
+        partial.rename(recorded.source(role))
+        recorded.received[role] = started
+        return JSONResponse(recorded.status_json())
+
+    async def animate_recording(request: Request) -> Response:
+        """Animate a span of the main video, with the side video if it arrived."""
+        found = current_recording(request)
+        if found is None:
+            return _error(404, MISSING_ANIMATION)
+        span = _span(request.query_params.get("start"), request.query_params.get("end"))
+        if isinstance(span, str):
+            return _error(400, span)
+        recorded, _ = found
+        if Role.MAIN not in recorded.received:
+            return _error(409, "The main camera's video has not arrived yet")
+        start_processing(recorded, *span)
+        return JSONResponse(recorded.status_json())
 
     async def current_animation(_: Request) -> Response:
         expire_pending()
@@ -256,8 +411,10 @@ def create_app(
         found = current_job(request)
         if found is None or not isinstance(found.state, Ready):
             return _error(404, MISSING_ANIMATION)
-        animation = found.state.animation
-        preview = await anyio.to_thread.run_sync(anim.preview_json, animation)
+        ready = found.state
+        preview = await anyio.to_thread.run_sync(
+            lambda: anim.preview_json(ready.animation, warnings=ready.warnings)
+        )
         return JSONResponse(preview)
 
     async def animation_clip(request: Request) -> Response:
@@ -289,6 +446,7 @@ def create_app(
         found.state = Saving(ready=ready)
 
         def save() -> Path | SaveError:
+            found.keep_only_clips()
             document = anim.animation_file(
                 animation,
                 smoothing=smoothing,
@@ -358,6 +516,21 @@ def create_app(
             Route("/api/animations/{job_id}/clip.mp4", animation_clip),
             Route(
                 "/api/animations/{job_id}/accept", accept_animation, methods=["POST"]
+            ),
+            Route("/api/clock", server_clock),
+            Route("/api/cameras/{role:role}", report_camera, methods=["POST"]),
+            Route("/api/cameras/{role:role}", leave_camera, methods=["DELETE"]),
+            Route("/api/cameras/{role:role}/view", put_camera_view, methods=["PUT"]),
+            Route("/api/cameras/{role:role}/view", get_camera_view),
+            Route("/api/recordings", create_recording, methods=["POST"]),
+            Route("/api/recordings/{job_id}/stop", stop_recording, methods=["POST"]),
+            Route(
+                "/api/recordings/{job_id}/animate", animate_recording, methods=["POST"]
+            ),
+            Route(
+                "/api/recordings/{job_id}/videos/{role:role}",
+                upload_recording,
+                methods=["PUT"],
             ),
             Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
         ],
@@ -443,6 +616,11 @@ async def _receive_video(
     if size == 0:
         return _error(400, "Send the video as the request body")
     return None
+
+
+def _clock_ms() -> float:
+    """The time devices align their recordings to."""
+    return time.time() * 1000
 
 
 def _error(status_code: int, message: str) -> Response:

@@ -37,6 +37,7 @@
           isort
           mypy
           pytest
+          scipy-stubs
         ]
         ++ pkgs.python3.pkgs.manikin.propagatedBuildInputs
         ++ pkgs.python3.pkgs.manikin.nativeBuildInputs
@@ -78,6 +79,7 @@
                     user = "alice";
                     openFirewall = true;
                     settings.port = 9000;
+                    settings.https_port = 9001;
                   };
                   boot.loader.grub.enable = false;
                   fileSystems."/" = {
@@ -89,6 +91,7 @@
               ];
             };
             unit = nixos.config.systemd.units."manikin.service".unit;
+            https = nixos.config.systemd.units."manikin-https.service".unit;
             config = nixos.config.environment.etc."manikin/config.toml".source;
             ports = nixos.config.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
           in
@@ -97,7 +100,9 @@
             grep -q 'ExecStart=.*/bin/manikin --config /etc/manikin/config.toml serve' ${unit}/manikin.service
             grep -q 'User=alice' ${unit}/manikin.service
             grep -q 'RestartPreventExitStatus=2 4' ${unit}/manikin.service
-            grep -q 'port = 9000' ${config}
+            grep -q '^port = 9000' ${config}
+            grep -q '^https_port = 9001' ${config}
+            grep -q 'serve --yes --https=9001 http://127.0.0.1:9000' ${https}/manikin-https.service
             touch "$out"
           '';
         nix-cli =

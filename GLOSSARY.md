@@ -10,8 +10,20 @@ The static body configuration of one person, estimated from one photo or one fra
 _Avoid_: frame, landmarks
 
 **Clip**:
-A phone video of one person that an **Animation** is estimated from.
-_Avoid_: movie, recording
+A video of one person that an **Animation** is estimated from.
+_Avoid_: movie
+
+**Two-camera recording**:
+The same movement filmed by two devices at once, giving a **Main clip** and a **Side clip**.
+_Avoid_: stereo, multi-camera
+
+**Main clip**:
+The **Clip** from the camera that controls a two-camera recording. It supplies the **Preview** and the bones' twist.
+_Avoid_: primary, first camera
+
+**Side clip**:
+The **Clip** from the second camera, which the code calls the side camera. It only corrects the **Main clip**'s **Poses**.
+_Avoid_: secondary, reference video
 
 **Animation**:
 The **Poses** estimated from a **Clip**, each at its time in the clip.
@@ -43,7 +55,7 @@ What Accept writes: the original photo, the pose file, and an overlay image, kep
 _Avoid_: export, capture, take
 
 **Saved animation**:
-What Accept writes for an **Animation**: the trimmed **Clip** and the animation file, kept together under one name.
+What Accept writes for an **Animation**: the trimmed **Clip** or clips and the animation file, kept together under one name.
 _Avoid_: export, capture, take
 
 **Character space**:

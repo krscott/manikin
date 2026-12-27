@@ -177,6 +177,7 @@ def _estimate(
         image_size=size,
         bounds=person.bounds,
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
+        focal_length=float(out["focal_length"]),
     )
     return NoPerson() if mostly_out_of_frame(pose) else pose
 

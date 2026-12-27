@@ -42,6 +42,51 @@ section {
   gap: 12px;
 }
 
+h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.group p {
+  margin: 0;
+}
+
+.group .button {
+  background: var(--bg);
+}
+
+.group a {
+  color: var(--accent);
+}
+
+.views {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.views figure {
+  margin: 0;
+}
+
+.views .view {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+.actions[hidden],
+.button[hidden],
 section[hidden],
 .view[hidden] {
   display: none;
@@ -66,6 +111,11 @@ section[hidden],
   font: inherit;
   text-align: center;
   cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .button.primary {
@@ -142,7 +192,8 @@ section[hidden],
   color: var(--muted);
 }
 
-.field input {
+.field input,
+.field select {
   padding: 12px;
   border: 1px solid #374151;
   border-radius: 8px;
@@ -176,6 +227,8 @@ section[hidden],
   }
 }
 
+#trim-cameras:empty,
+#camera-error:empty,
 #accept-error:empty {
   display: none;
 }

@@ -253,8 +253,13 @@ def animation_file(
     }
 
 
-def preview_json(animation: Animation) -> dict[str, Any]:
-    """What the phone shows. Requires at least one pose."""
+def preview_json(
+    animation: Animation, *, warnings: Sequence[str] = ()
+) -> dict[str, Any]:
+    """What the phone shows. Requires at least one pose.
+
+    `warnings` come before those about the poses.
+    """
     poses = animated_poses(animation)
     motion = raw_motion(animation, poses)
     planted: list[list[str]] = [[] for _ in poses]
@@ -270,17 +275,17 @@ def preview_json(animation: Animation) -> dict[str, Any]:
             for joint in out_of_frame_joints(pose)
         }
     )
-    warnings: list[str] = []
+    messages = list(warnings)
     if missing:
-        warnings.append(f"No person found in {missing} of {len(poses)} frames")
+        messages.append(f"No person found in {missing} of {len(poses)} frames")
     if outside:
-        warnings.append(f"Outside the video in some frames: {', '.join(outside)}")
+        messages.append(f"Outside the video in some frames: {', '.join(outside)}")
     first = first_pose(animation)
     return {
         "fps": animation.fps,
         "image_size": list(first.image_size) if first else [0, 0],
         "edges": [[a.value, b.value] for a, b in preview_edges()],
-        "warnings": warnings,
+        "warnings": messages,
         "default_smoothing": DEFAULT_SMOOTHING,
         "smoothings": {
             name: {

@@ -8,11 +8,17 @@ from typing import Any
 
 from manikin.config import Config
 
+# Where `tailscale serve` forwards to.
+LOOPBACK = "127.0.0.1"
+
 
 @dataclass(frozen=True, kw_only=True)
 class Listen:
-    bind_host: str
+    # More than one when `tailscale serve` needs to reach manikin locally.
+    bind_hosts: tuple[str, ...]
     url: str
+    # Browsers only allow camera access over HTTPS.
+    https_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -22,15 +28,23 @@ class TailnetError:
 
 def resolve_listen(config: Config) -> Listen | TailnetError:
     """Use the configured host, or this machine's tailnet IPv4 and MagicDNS name."""
-    if config.host is not None:
-        return Listen(bind_host=config.host, url=_url(config.host, config.port))
+    if config.host is not None and config.https_port is None:
+        return Listen(bind_hosts=(config.host,), url=_url(config.host, config.port))
     status = _tailscale_status()
     if isinstance(status, TailnetError):
         return status
-    return listen_from_status(status, port=config.port)
+    return listen_from_status(
+        status, host=config.host, port=config.port, https_port=config.https_port
+    )
 
 
-def listen_from_status(status: dict[str, Any], *, port: int) -> Listen | TailnetError:
+def listen_from_status(
+    status: dict[str, Any],
+    *,
+    port: int,
+    host: str | None = None,
+    https_port: int | None = None,
+) -> Listen | TailnetError:
     if status.get("BackendState") != "Running":
         return TailnetError(
             f"Tailscale is not connected (state: {status.get('BackendState')}). "
@@ -44,8 +58,22 @@ def listen_from_status(status: dict[str, Any], *, port: int) -> Listen | Tailnet
     tailnet: dict[str, Any] = status.get("CurrentTailnet") or {}
     # The MagicDNS name only resolves on the phone when MagicDNS is enabled.
     dns_name = str(me.get("DNSName") or "").rstrip(".")
-    host = dns_name if tailnet.get("MagicDNSEnabled") and dns_name else ipv4[0]
-    return Listen(bind_host=ipv4[0], url=_url(host, port))
+    name = dns_name if tailnet.get("MagicDNSEnabled") else ""
+    bind_host = host or ipv4[0]
+    url = _url(host or name or ipv4[0], port)
+    if https_port is None:
+        return Listen(bind_hosts=(bind_host,), url=url)
+    if not name:
+        return TailnetError(
+            "https_port needs MagicDNS, which gives this machine the name its "
+            "HTTPS certificate is for. Enable it in the Tailscale admin console."
+        )
+    local = bind_host in (LOOPBACK, "localhost", "0.0.0.0", "::")
+    return Listen(
+        bind_hosts=(bind_host,) if local else (bind_host, LOOPBACK),
+        url=url,
+        https_url=f"https://{name}:{https_port}/",
+    )
 
 
 def _tailscale_status() -> dict[str, Any] | TailnetError:

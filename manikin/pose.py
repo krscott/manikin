@@ -175,6 +175,8 @@ class Pose:
     # Pixel positions in the upright photo, for overlays.
     image_points: Mapping[Joint, Vec2]
     image_size: tuple[int, int]
+    # Pixels the backend assumed when estimating `position`.
+    focal_length: float
     # The box around the person in those pixels as x0, y0, x1, y1, to find them in
     # the next frame of a clip. It covers fingers and heels, which have no `Joint`,
     # and can extend past the image.

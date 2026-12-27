@@ -17,6 +17,8 @@ class Config:
     # None binds the tailnet IPv4 address reported by `tailscale`.
     host: str | None
     port: int
+    # Port where `tailscale serve` offers manikin over HTTPS, if it does.
+    https_port: int | None
     model_dir: Path
     # Seconds without a photo before the model is unloaded from the GPU.
     model_idle_timeout: int
@@ -36,6 +38,7 @@ def defaults(env: Mapping[str, str] = os.environ) -> dict[str, Any]:
         "out_dir": Path.home() / "manikin" / "poses",
         "host": None,
         "port": DEFAULT_PORT,
+        "https_port": None,
         "model_dir": _xdg_dir(env, "XDG_DATA_HOME", ".local/share")
         / "manikin"
         / "models"
@@ -93,9 +96,13 @@ def _validate(values: dict[str, Any], *, source: str) -> Config | ConfigError:
     host = values["host"]
     if host is not None and (not isinstance(host, str) or not host):
         return error("host", "a hostname or IP address")
-    port = values["port"]
-    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+    port, https_port = values["port"], values["https_port"]
+    if not _is_port(port):
         return error("port", "an integer from 1 to 65535")
+    if https_port is not None and not _is_port(https_port):
+        return error("https_port", "an integer from 1 to 65535")
+    if https_port == port:
+        return error("https_port", "different from port")
     timeout = values["model_idle_timeout"]
     if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 1:
         return error("model_idle_timeout", "a positive number of seconds")
@@ -104,9 +111,14 @@ def _validate(values: dict[str, Any], *, source: str) -> Config | ConfigError:
         out_dir=Path(values["out_dir"]).expanduser(),
         host=host,
         port=port,
+        https_port=https_port,
         model_dir=Path(values["model_dir"]).expanduser(),
         model_idle_timeout=timeout,
     )
+
+
+def _is_port(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 65536
 
 
 def _xdg_dir(env: Mapping[str, str], var: str, fallback: str) -> Path:
