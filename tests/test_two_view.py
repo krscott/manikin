@@ -7,15 +7,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from manikin.animation import (
-    SMOOTHING_LEVELS,
-    Animation,
-    animated_poses,
-    camera_position,
-    smoothed_roots,
-)
+from manikin.animation import Animation, animated_poses, raw_motion
 from manikin.mhr import Array, facing_angle, rotation_z
 from manikin.pose import SKELETON, Bone, BoneFrame, Joint, Pose
+from manikin.root_motion import SMOOTHINGS
 from manikin.two_view import Combined, MatchError, View, combine_views
 
 FPS = 15
@@ -340,7 +335,7 @@ def test_clocks_too_far_apart(main: View) -> None:
 
 
 def test_planted_foot_drifts_less_than_half_as_much() -> None:
-    """With Light smoothing on both, as in the preview."""
+    """With Smooth on both. Hold feet would hide much of the difference."""
 
     def lean(t: float) -> dict[Joint, Array]:
         """The body sways over a left foot that stays in place."""
@@ -351,12 +346,7 @@ def test_planted_foot_drifts_less_than_half_as_much() -> None:
     def drift(poses: Sequence[Pose | None]) -> float:
         animation = Animation(fps=FPS, frames=poses)
         animated = animated_poses(animation)
-        roots = smoothed_roots(
-            [pose.root if pose else None for pose in animated],
-            camera=camera_position(animation),
-            fps=FPS,
-            seconds=SMOOTHING_LEVELS["light"],
-        )
+        roots = SMOOTHINGS["smooth"].apply(raw_motion(animation, animated))
         foot = np.array(
             [
                 np.array(pose.joints[Joint.BALL_L]) - pose.root + root

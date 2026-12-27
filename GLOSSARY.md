@@ -30,8 +30,12 @@ The **Poses** estimated from a **Clip**, each at its time in the clip.
 _Avoid_: clip, sequence, mocap
 
 **Smoothing**:
-How strongly an **Animation**'s distance from the camera is steadied. It is a setting saved beside the raw motion, not a change to it.
-_Avoid_: filtering, stabilization
+A way to steady an **Animation**'s distance from the camera, such as holding feet still during each **Plant**. The motion from every smoothing is saved, including the raw one, with the chosen one marked.
+_Avoid_: filter, stabilization
+
+**Plant**:
+A stretch of an **Animation** during which one foot stays in place on the ground.
+_Avoid_: contact, foot lock, step
 
 **Backend**:
 The pose estimation model that turns a photo, or a frame of a **Clip**, into a pose.

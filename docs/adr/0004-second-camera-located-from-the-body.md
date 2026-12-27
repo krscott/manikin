@@ -1,9 +1,10 @@
 # A second camera, located from the subject's body
 
 One camera infers depth from apparent size and from what a pose looks like. In
-testing, a planted foot drifted 16-22 cm toward and away from the camera, even
-with the distance smoothed. A second camera about 90° around the subject sees
-that direction directly and brought the drift to under 4 cm.
+testing, planted feet drifted 16-22 cm toward and away from the camera, and still
+8-11 cm with **Hold feet**, which corrects only the hips and only during plants. A
+second camera about 90° around the subject sees that direction directly and
+brought the drift to about 3 cm.
 
 The side camera is found from the body both cameras see, without a calibration
 board or fixed positions. Each view's estimated body gives a starting point, and
