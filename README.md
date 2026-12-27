@@ -101,8 +101,9 @@ add-on after upgrading manikin; it refuses `pose.json` and `animation.json`
 versions it does not know.
 
 To apply an animation, use File > Import > manikin animation (.json) and pick a
-saved `animation.json`. It keys the first pose on the current frame and later
-poses at the scene's frame rate, extending the scene's end frame if needed:
+saved `animation.json`. The clip starts on the current frame and keeps its
+original speed at any scene frame rate, extending the scene's end frame if
+needed. Frames where no person was found get no key:
 
 - **Key every N frames** (default 4): how many scene frames apart to key.
   Blender interpolates between keys. Importing again at the same frame and
@@ -222,7 +223,10 @@ the same axes as `root`.
 
 ## Limitations
 
-- One person per photo. With several people, the result is unpredictable.
+- One person per photo or video. With several people, the result is unpredictable.
+- A person who is small, partly hidden, or mostly outside the picture may not be
+  found, especially in the first frame of a video. Frames where no person is
+  found are gaps in the animation.
 - The whole body should be in the photo; joints outside it are guesses.
 - Rigify's spine gives two adjacent segments the same twist source, so spine
   twist can be off by a few degrees.

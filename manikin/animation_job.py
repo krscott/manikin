@@ -127,14 +127,16 @@ def _process(
         return Failed(info.message)
 
     frames: list[Pose | None] = []
+    previous: Pose | None = None
     job.state = Estimating(done=0, total=info.frame_count)
     for image in read_frames(job.clip):
         if job.cancelled.is_set():
             return Failed("Cancelled")
-        result = backend.estimate(image)
+        result = backend.estimate(image, previous)
         if isinstance(result, EstimateError):
             return Failed(result.message)
-        frames.append(None if isinstance(result, NoPerson) else result)
+        previous = None if isinstance(result, NoPerson) else result
+        frames.append(previous)
         # The container's frame count is an estimate, so never show more than 100%.
         total = max(info.frame_count, len(frames))
         job.state = Estimating(done=len(frames), total=total)

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from manikin.pose import EstimateError, NoPerson
+from manikin.pose import EstimateError, NoPerson, Pose
 from manikin.worker import Estimate, WorkerBackend
 
 IMAGE = np.zeros((2, 2, 3), dtype=np.uint8)
@@ -16,7 +16,7 @@ IMAGE = np.zeros((2, 2, 3), dtype=np.uint8)
 # These run in the worker process. An error is the only result with a message,
 # but it also ends the worker, so `record_pid` reports through a file.
 def record_pid() -> Estimate:
-    def estimate(_: np.ndarray) -> NoPerson:
+    def estimate(_: np.ndarray, previous: Pose | None) -> NoPerson:
         with Path(os.environ["MANIKIN_TEST_PIDS"]).open("a") as f:
             f.write(f"{os.getpid()}\n")
         return NoPerson()
@@ -25,7 +25,7 @@ def record_pid() -> Estimate:
 
 
 def fail() -> Estimate:
-    return lambda image: EstimateError(f"no memory for {image.shape}")
+    return lambda image, previous: EstimateError(f"no memory for {image.shape}")
 
 
 def crash() -> Estimate:
