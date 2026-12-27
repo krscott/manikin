@@ -51,7 +51,8 @@ HALF_TRUST_MISS = 0.05
 # is not used. It is about 0 where the side camera follows someone else.
 MIN_FRAME_TRUST = 0.3
 # Change in the correction of the body's position, relative to its distance, beyond
-# which the side camera must be following someone else.
+# which the side camera must be following someone else. Someone near the subject can
+# stay below it.
 MAX_UNUSUAL_SHIFT = 0.12
 FIT_FRAMES = 60
 # Actual focal lengths relative to the one the backend assumes, which is the
@@ -230,20 +231,21 @@ def combine_views(main: View, side: View) -> Combined | MatchError:
         return error
 
     trust = _trust(both, resampled, miss)
-    usable = trust[:, _ANCHORS].mean(axis=1) > MIN_FRAME_TRUST
-    if np.count_nonzero(usable) < MIN_SHARED_FRAMES:
+    trusted = np.flatnonzero(trust[:, _ANCHORS].mean(axis=1) > MIN_FRAME_TRUST)
+    if len(trusted) < MIN_SHARED_FRAMES:
         return MatchError(DONT_MATCH)
-    shared, both = shared[usable], both.at(np.flatnonzero(usable))
-    measured, positions = _correct(both, points[usable], trust[usable])
+    shared, both = shared[trusted], both.at(trusted)
+    measured, positions = _correct(both, points[trusted], trust[trusted])
     # Measured rather than from the rig's focal length, which is less certain.
     scale = np.median(positions[:, 1] / both.position[:, 1])
     base = a.position * np.array([1.0, scale, 1.0])
     shift = positions - base[shared]
     unusual = np.linalg.norm(shift - np.median(shift, axis=0), axis=1)
-    usual = unusual < MAX_UNUSUAL_SHIFT * base[shared, 1]
-    usual = np.pad(usual, 1, constant_values=True)
-    # Frames next to an unusual one can mix two people.
-    kept = np.flatnonzero(usual[:-2] & usual[1:-1] & usual[2:])
+    rejected = np.ones(len(trust))
+    rejected[trusted] = unusual >= MAX_UNUSUAL_SHIFT * base[shared, 1]
+    # Frames near a rejected one can mix two people, as side poses are interpolated.
+    near_rejected = np.convolve(rejected, np.ones(5), "same") > 0.5
+    kept = np.flatnonzero(~near_rejected[trusted])
     if len(kept) < MIN_SHARED_FRAMES:
         return MatchError(DONT_MATCH)
 

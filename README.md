@@ -90,7 +90,8 @@ set up [HTTPS](#https).
 1. Open manikin's HTTPS address on both devices. Tap **Main camera** on one and
    **Second camera** on the other, and allow camera access.
 2. Place them about 90° apart around the subject, both still and roughly level.
-   Each device shows both views until recording starts; check that one person is in both, head to toe.
+   Each device shows both views until recording starts; check that one person is
+   in both, head to toe.
 3. Tap **Record** on the main camera, which starts both after 3 seconds, and
    **Stop** when done. Recordings stop by themselves after 3 minutes. Keep both
    pages open while the videos are sent.
@@ -272,6 +273,8 @@ the second camera's correction.
 ## Limitations
 
 - One person per photo or video. With several people, the result is unpredictable.
+  With two cameras, a second person in view of either can make the body jump or
+  misplace it without a warning.
 - A person who is small, partly hidden, or mostly outside the picture may not be
   found, especially in the first frame of a video. Frames where no person is
   found are gaps in the animation.

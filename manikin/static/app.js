@@ -17,7 +17,7 @@ let current = null;
 let viewer = null;
 let player = null; // Keeps an animation's overlay, 3D view, and slider in step.
 // { file, url, start, end, duration, recording? }; a two-camera recording's
-// { id, sent, upload }: see `openCamera`.
+// { id, sent, sending }: see `openCamera`.
 let trim = null;
 let camera = null; // This device as one of two cameras.
 let upload = null; // The XMLHttpRequest sending a video, so it can be cancelled.
@@ -163,7 +163,7 @@ function useCamera(role) {
 // Say which videos have arrived, and allow going on with only the main one.
 async function followRecording(shown) {
   const { id, sent } = shown.recording;
-  const upload = $("trim-upload");
+  const button = $("trim-upload");
   const note = $("trim-cameras");
   note.textContent = "Sending this camera's video…";
   const error = await sent;
@@ -185,8 +185,8 @@ async function followRecording(shown) {
       if (trim !== shown) return;
       const both = received?.includes("side");
       note.textContent = both ? "Both videos arrived." : "Waiting for the second camera's video…";
-      upload.textContent = both ? "Animate" : "Don't wait";
-      upload.disabled = false;
+      button.textContent = both ? "Animate" : "Don't wait";
+      button.disabled = false;
       if (both) return;
     }
     await sleep(POLL_MS);
@@ -211,7 +211,7 @@ async function animateRecording(shown) {
 
 function cancelTrim() {
   const recording = trim?.recording;
-  recording?.upload.abort();
+  recording?.sending.abort();
   restart({ videoStatus: !recording });
   if (recording) dismiss({ kind: "animation", id: recording.id }).then(refreshVideoStatus);
 }

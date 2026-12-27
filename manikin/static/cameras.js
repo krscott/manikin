@@ -38,9 +38,9 @@ export async function request(url, options) {
 
 /**
  * Show this device's camera and follow the server until closed. On the main
- * camera, `onRecorded` gets { file, id, duration, sent, upload } after each
+ * camera, `onRecorded` gets { file, id, duration, sent, sending } after each
  * recording: `sent` resolves to null once the video has arrived, or to an error
- * message. `upload` is an AbortController to stop sending it.
+ * message. `sending` is an AbortController to stop sending it.
  */
 export function openCamera(role, { onRecorded }) {
   const main = role === "main";
@@ -56,6 +56,7 @@ export function openCamera(role, { onRecorded }) {
   let active = null;
   let handled = null; // The id of the last one.
   let started = null; // The id of one the main camera must discard if it leaves.
+  let sending = null; // An AbortController for this device's upload.
   let wakeLock = null;
 
   const serverNow = () => Date.now() + clockOffset;
@@ -127,12 +128,12 @@ export function openCamera(role, { onRecorded }) {
     if (main) request(`/api/recordings/${id}/stop`, { method: "POST" }).catch(() => {});
     const startedAt = await began;
     const file = new Blob(chunks, { type: chunks[0]?.type || "video/webm" });
-    const upload = new AbortController();
-    const sent = send(id, file, startedAt, upload.signal);
+    sending = new AbortController();
+    const sent = send(id, file, startedAt, sending.signal);
     state = "sending";
     if (main) {
       started = null; // Trimming takes over from here.
-      onRecorded({ file, id, duration: (serverNow() - startedAt) / 1000, sent, upload });
+      onRecorded({ file, id, duration: (serverNow() - startedAt) / 1000, sent, sending });
       return;
     }
     setError((await sent) ?? "");
@@ -333,6 +334,7 @@ export function openCamera(role, { onRecorded }) {
     close() {
       closed = true;
       stopRecorder();
+      if (!main) sending?.abort(); // The main camera sends while trimming.
       stream?.getTracks().forEach((track) => track.stop());
       $("own-view").srcObject = null;
       wakeLock?.release();

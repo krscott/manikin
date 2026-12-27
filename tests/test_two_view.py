@@ -272,14 +272,14 @@ def test_losing_the_side_view_for_a_while_does_not_jump(
     ]
     result = combine_views(main, replace(side, poses=poses))
     assert isinstance(result, Combined), result
-    assert 0.6 < result.measured < 0.95
+    assert 0.5 < result.measured < 0.95
     truth = film(lambda t: seen(body(t)))
     for joint in (Joint.HIP_L, Joint.ANKLE_L, Joint.HEAD):
         expected = max(
             float(np.linalg.norm(body(t + 1 / FPS)[joint] - body(t)[joint]))
             for t in truth.times
         )
-        assert largest_step(result.poses, joint) < expected + 0.15
+        assert largest_step(result.poses, joint) < expected + 0.05
 
 
 def test_keeps_frames_without_a_person(main: View, side: View) -> None:
