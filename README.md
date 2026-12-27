@@ -90,16 +90,17 @@ set up [HTTPS](#https).
 1. Open manikin's HTTPS address on both devices. Tap **Main camera** on one and
    **Second camera** on the other, and allow camera access.
 2. Place them about 90° apart around the subject, both still and roughly level.
-   Each device shows both views; check that one person is in both, head to toe.
+   Each device shows both views until recording starts; check that one person is in both, head to toe.
 3. Tap **Record** on the main camera, which starts both after 3 seconds, and
    **Stop** when done. Recordings stop by themselves after 3 minutes. Keep both
    pages open while the videos are sent.
 4. Trim on the main camera, which applies to both videos, then tap **Animate**.
-   If the second video doesn't arrive, tap **Use one camera** to go on without it.
+   If the second video doesn't arrive, tap **Don't wait** to go on without it.
 
 manikin works out where the second camera was from the subject's body, so nothing
 needs calibrating. The preview shows the main camera's video. If the two views
 can't be matched, a warning says why and the animation uses the main camera only.
+Another warning says if the second camera missed much of the movement.
 Estimating takes twice as long as for one video.
 
 ### GPU memory
@@ -235,7 +236,8 @@ Each accepted animation is a directory with the same naming:
 
 - `clip.mp4`: the trimmed video, upright, at most 1920 pixels on its longer
   side and 30 frames per second.
-- `side.mp4`, with two cameras: the same span from the second camera.
+- `side.mp4`, with two cameras: the part of the same span that the second
+  camera recorded.
 - `animation.json`: the clip's `fps`, and one entry in `frames` per frame of
   `clip.mp4`: a pose, or `null` where no person was found.
 

@@ -3,13 +3,14 @@
 
 const POLL_MS = 250;
 const VIEW_MS = 500;
+const CLOCK_MS = 1500; // Measuring again must fit in the countdown.
 const VIEW_WIDTH = 480;
 const CLOCK_SAMPLES = 15;
 const RETRY_MS = 2000;
 const BITS_PER_SECOND = 8_000_000;
 
 const $ = (id) => document.getElementById(id);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Milliseconds to add to this device's clock to get the server's. The reply that
 // took the least time bounds the error best.
@@ -24,7 +25,7 @@ async function measureClock() {
   return best.offset;
 }
 
-async function request(url, options) {
+export async function request(url, options) {
   const response = await fetch(url, options);
   const body = response.status === 204 ? null : await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -37,8 +38,9 @@ async function request(url, options) {
 
 /**
  * Show this device's camera and follow the server until closed. On the main
- * camera, `onRecorded` gets { file, id, duration, sent } after each recording:
- * `sent` resolves to null once the video has arrived, or to an error message.
+ * camera, `onRecorded` gets { file, id, duration, sent, upload } after each
+ * recording: `sent` resolves to null once the video has arrived, or to an error
+ * message. `upload` is an AbortController to stop sending it.
  */
 export function openCamera(role, { onRecorded }) {
   const main = role === "main";
@@ -48,12 +50,12 @@ export function openCamera(role, { onRecorded }) {
   let closed = false;
   let stream = null;
   let clockOffset = null;
-  let state = "starting"; // Reported to the server: ready, recording, sending.
+  let state = "starting"; // Then ready, recording, sending, and ready again.
   // The recording this device takes part in, from its countdown until it stops:
   // { recorder, over }.
   let active = null;
   let handled = null; // The id of the last one.
-  let started = null; // The id of one this page started and must discard if left.
+  let started = null; // The id of one the main camera must discard if it leaves.
   let wakeLock = null;
 
   const serverNow = () => Date.now() + clockOffset;
@@ -95,9 +97,11 @@ export function openCamera(role, { onRecorded }) {
   async function record({ id, start, stop }) {
     const mine = (active = { recorder: null, over: false });
     handled = id;
+    if (main) started = id;
     state = "recording";
     // The clocks may have changed since the page opened.
-    clockOffset = await measureClock().catch(() => clockOffset);
+    const usual = () => clockOffset;
+    clockOffset = await Promise.race([measureClock().catch(usual), sleep(CLOCK_MS).then(usual)]);
     const chunks = [];
     const recorder = new MediaRecorder(stream, { videoBitsPerSecond: BITS_PER_SECOND });
     recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -108,7 +112,8 @@ export function openCamera(role, { onRecorded }) {
     });
     await sleep(start - serverNow());
     if (closed || mine.over) {
-      finish(); // Cancelled during the countdown.
+      discardStarted(); // Over before it began, so there is no video.
+      finish();
       return;
     }
     mine.recorder = recorder;
@@ -118,13 +123,16 @@ export function openCamera(role, { onRecorded }) {
     await stopped.finally(() => clearTimeout(limit));
     active = null;
     if (closed) return;
+    // The other camera must stop too if this one stopped by itself.
+    if (main) request(`/api/recordings/${id}/stop`, { method: "POST" }).catch(() => {});
     const startedAt = await began;
     const file = new Blob(chunks, { type: chunks[0]?.type || "video/webm" });
-    const sent = send(id, file, startedAt);
+    const upload = new AbortController();
+    const sent = send(id, file, startedAt, upload.signal);
     state = "sending";
     if (main) {
       started = null; // Trimming takes over from here.
-      onRecorded({ file, id, duration: (serverNow() - startedAt) / 1000, sent });
+      onRecorded({ file, id, duration: (serverNow() - startedAt) / 1000, sent, upload });
       return;
     }
     setError((await sent) ?? "");
@@ -140,13 +148,12 @@ export function openCamera(role, { onRecorded }) {
     if (active?.recorder?.state === "recording") active.recorder.stop();
   }
 
-  // Keeps going after the page moves on to trimming, until the server answers: it
-  // no longer knows a recording that was cancelled.
-  async function send(id, file, startedAt) {
+  // Keeps going after the page moves on to trimming, until the server answers.
+  async function send(id, file, startedAt, signal) {
     const target = `/api/recordings/${id}/videos/${role}?started=${startedAt}`;
-    while (true) {
+    while (!signal.aborted) {
       try {
-        await request(target, { method: "PUT", body: file });
+        await request(target, { method: "PUT", body: file, signal });
         return null;
       } catch (e) {
         // The main camera may go on without this video, or cancel.
@@ -156,6 +163,7 @@ export function openCamera(role, { onRecorded }) {
         await sleep(RETRY_MS);
       }
     }
+    return null;
   }
 
   function followRecording(recording) {
@@ -240,6 +248,7 @@ export function openCamera(role, { onRecorded }) {
           const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.6));
           await fetch(`${url}/view?device=${device}`, { method: "PUT", body: jpeg });
           const response = await fetch(otherUrl);
+          if (response.status === 204) $("other-view").removeAttribute("src");
           if (response.status === 200) {
             const next = URL.createObjectURL(await response.blob());
             $("other-view").src = next;
@@ -263,7 +272,9 @@ export function openCamera(role, { onRecorded }) {
       if (state === "recording") {
         await request(`/api/recordings/${handled}/stop`, { method: "POST" });
       } else {
-        started = (await request("/api/recordings", { method: "POST" })).id;
+        const { id } = await request("/api/recordings", { method: "POST" });
+        // `record` may have taken it over, or even finished, before this reply.
+        if (id !== handled) started = id;
         if (closed) discardStarted();
       }
     } catch (e) {

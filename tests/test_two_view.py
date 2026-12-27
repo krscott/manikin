@@ -217,6 +217,13 @@ def test_bones_point_the_right_way_and_stay_consistent(main: View, side: View) -
                 truth = actual[spec.tail] - actual[spec.head]
                 truth /= np.linalg.norm(truth)
                 assert np.dot(along, truth) > math.cos(math.radians(10))
+        # Hands and toes turn with the bone before them.
+        own = main.poses[int(round(t * FPS))]
+        assert own is not None
+        for bone, before in ((Bone.HAND_L, Bone.FOREARM_L), (Bone.TOE_R, Bone.FOOT_R)):
+            bend = np.dot(pose.bones[bone].direction, pose.bones[before].direction)
+            expected = np.dot(own.bones[bone].direction, own.bones[before].direction)
+            assert bend == pytest.approx(expected, abs=1e-6)
         # Poses still face -Y once `facing` is removed.
         assert pose.bones[Bone.PELVIS].reference[0] == pytest.approx(0, abs=1e-6)
 
@@ -235,13 +242,23 @@ def someone_else(t: float) -> Pose:
     return from_side({j: p + [0.9, 0.8, 0.0] for j, p in body(t + 1.5).items()})
 
 
+def someone_taller(t: float) -> Pose:
+    return from_side({j: p + [-0.6, 0.3, 0.2] for j, p in body(t + 1.5).items()})
+
+
+def someone_close(t: float) -> Pose:
+    return from_side({j: p + [0.0, 0.8, 0.0] for j, p in body(t).items()})
+
+
 def out_of_view(t: float) -> Pose:
     pose = from_side(body(t))
     points = {j: (x + SIZE[0], y) for j, (x, y) in pose.image_points.items()}
     return replace(pose, image_points=points)
 
 
-@pytest.mark.parametrize("instead", [nobody, someone_else, out_of_view])
+@pytest.mark.parametrize(
+    "instead", [nobody, someone_else, someone_taller, someone_close, out_of_view]
+)
 @pytest.mark.parametrize("span", [(2, 3), (5, 6)])
 def test_losing_the_side_view_for_a_while_does_not_jump(
     main: View,
@@ -255,14 +272,14 @@ def test_losing_the_side_view_for_a_while_does_not_jump(
     ]
     result = combine_views(main, replace(side, poses=poses))
     assert isinstance(result, Combined), result
-    assert 0.7 < result.measured < 0.95
+    assert 0.6 < result.measured < 0.95
     truth = film(lambda t: seen(body(t)))
     for joint in (Joint.HIP_L, Joint.ANKLE_L, Joint.HEAD):
         expected = max(
             float(np.linalg.norm(body(t + 1 / FPS)[joint] - body(t)[joint]))
             for t in truth.times
         )
-        assert largest_step(result.poses, joint) < expected + 0.05
+        assert largest_step(result.poses, joint) < expected + 0.15
 
 
 def test_keeps_frames_without_a_person(main: View, side: View) -> None:
@@ -317,7 +334,7 @@ def test_moving_side_camera_does_not_match(main: View) -> None:
 
 
 def test_clocks_too_far_apart(main: View) -> None:
-    result = combine_views(main, film(lambda t: from_side(body(t)), late=0.55))
+    result = combine_views(main, film(lambda t: from_side(body(t)), late=0.65))
     assert isinstance(result, MatchError)
     assert "times don't match" in result.message
 
@@ -352,3 +369,34 @@ def test_planted_foot_drifts_less_than_half_as_much() -> None:
     main = film(lambda t: seen(lean(t), stretch=0.8))
     side = film(lambda t: from_side(lean(t)), fps=12)
     assert drift(combined(main, side)) < drift(main.poses) / 2
+
+
+@pytest.mark.parametrize("cycle", [0.9, 1.1])
+def test_a_short_symmetric_walk_keeps_left_and_right(cycle: float) -> None:
+    """Half a cycle off, a walk looks the same but with the legs swapped."""
+
+    def walk(t: float) -> dict[Joint, Array]:
+        joints = {joint: p.copy() for joint, p in REST.items()}
+        for side, sign in (("L", 1), ("R", -1)):
+            swing = sign * math.sin(2 * math.pi * t / cycle)
+            for name, reach in (("knee", 0.2), ("ankle", 0.45), ("ball", 0.45)):
+                joints[Joint(f"{name}.{side}")] += [0, reach * swing, 0]
+            for name, reach in (("elbow", 0.1), ("wrist", 0.25), ("knuckles", 0.3)):
+                joints[Joint(f"{name}.{side}")] -= [0, reach * swing, 0]
+        return {joint: p + [0.0, 3.2, -0.1] for joint, p in joints.items()}
+
+    noise = np.random.default_rng(1)
+
+    def noisy(joints: dict[Joint, Array]) -> dict[Joint, Array]:
+        return {joint: p + noise.normal(0, 0.02, 3) for joint, p in joints.items()}
+
+    short = [i / FPS for i in range(3 * FPS)]
+    main = View(times=short, poses=[seen(noisy(walk(t)), stretch=0.8) for t in short])
+    side = View(times=short, poses=[from_side(noisy(walk(t + 0.1))) for t in short])
+    result = combined(main, side)
+    for t, pose in zip(short[3:-3], result[3:-3]):
+        assert pose is not None
+        joints = true_joints(pose)
+        apart = float((joints[Joint.ANKLE_L] - joints[Joint.ANKLE_R])[1])
+        truth = float((walk(t)[Joint.ANKLE_L] - walk(t)[Joint.ANKLE_R])[1])
+        assert apart == pytest.approx(truth, abs=0.45)

@@ -34,12 +34,9 @@ from manikin.pose import (
 MAX_SYNC_ERROR = 0.5
 # Correlation of the views' movement needed to trust it over the clocks.
 MIN_SYNC_CORRELATION = 0.6
-# Repeated movement matches at several shifts. Of those whose correlation is this
-# close to the best, the one nearest the clocks' time is used.
-SAME_CORRELATION = 0.03
-# Correlation that a match beyond MAX_SYNC_ERROR must gain over the clocks' time
-# to show that the clocks are wrong.
-CLEARLY_BETTER = 0.1
+# Correlation that a shift must gain over the clocks' time, times its square in
+# seconds. Repeated or slow movement matches almost as well at wrong shifts.
+SYNC_SHIFT_COST = 1.0
 # Side poses this far apart in seconds are not interpolated between.
 MAX_GAP = 0.25
 MIN_SHARED_FRAMES = 15
@@ -48,16 +45,14 @@ MIN_SHARED_FRAMES = 15
 MIN_ANGLE = 25.0
 # Meters by which the views may typically disagree about where a joint is.
 MAX_MEDIAN_DISAGREEMENT = 0.05
-# Meters of miss, and relative error in bone length, at which a joint or bone
-# seen by both cameras counts half.
+# Meters of miss at which a joint seen by both cameras counts half.
 HALF_TRUST_MISS = 0.05
-HALF_TRUST_LENGTH = 0.25
 # Average trust in the joints that place the body, below which a frame's side view
 # is not used. It is about 0 where the side camera follows someone else.
 MIN_FRAME_TRUST = 0.3
-# Meters from the usual correction of the body's position, beyond which the side
-# camera must be following someone else. One camera's own error varies less.
-MAX_UNUSUAL_SHIFT = 0.5
+# Change in the correction of the body's position, relative to its distance, beyond
+# which the side camera must be following someone else.
+MAX_UNUSUAL_SHIFT = 0.12
 FIT_FRAMES = 60
 # Actual focal lengths relative to the one the backend assumes, which is the
 # image's diagonal. Phones' main cameras and webcams see about 55 to 80 degrees
@@ -240,10 +235,13 @@ def combine_views(main: View, side: View) -> Combined | MatchError:
         return MatchError(DONT_MATCH)
     shared, both = shared[usable], both.at(np.flatnonzero(usable))
     measured, positions = _correct(both, points[usable], trust[usable])
-    base = a.position * np.array([1.0, rig.main_focal, 1.0])
+    # Measured rather than from the rig's focal length, which is less certain.
+    scale = np.median(positions[:, 1] / both.position[:, 1])
+    base = a.position * np.array([1.0, scale, 1.0])
     shift = positions - base[shared]
     unusual = np.linalg.norm(shift - np.median(shift, axis=0), axis=1)
-    usual = np.pad(unusual < MAX_UNUSUAL_SHIFT, 1, constant_values=True)
+    usual = unusual < MAX_UNUSUAL_SHIFT * base[shared, 1]
+    usual = np.pad(usual, 1, constant_values=True)
     # Frames next to an unusual one can mix two people.
     kept = np.flatnonzero(usual[:-2] & usual[1:-1] & usual[2:])
     if len(kept) < MIN_SHARED_FRAMES:
@@ -325,19 +323,11 @@ def _sync(a: _Track, b: _Track) -> float | MatchError:
             for offset in offsets
         ]
     )
-    if scores.max() < MIN_SYNC_CORRELATION:
+    best = int(np.argmax(scores - SYNC_SHIFT_COST * offsets**2))
+    if scores[best] < MIN_SYNC_CORRELATION:
         return 0.0
-    around = np.pad(scores, 1, constant_values=-np.inf)
-    peaks = np.flatnonzero(
-        (scores >= around[:-2])
-        & (scores >= around[2:])
-        & (scores >= scores.max() - SAME_CORRELATION)
-    )
-    best = peaks[np.argmin(np.abs(offsets[peaks]))]
-    if best in (0, len(offsets) - 1):  # The match, if any, is further away.
-        if scores[best] > scores[len(offsets) // 2] + CLEARLY_BETTER:
-            return MatchError("the two videos' times don't match; record again")
-        return 0.0
+    if best in (0, len(offsets) - 1):  # The match is further away.
+        return MatchError("the two videos' times don't match; record again")
     return float(offsets[best])
 
 
@@ -545,10 +535,7 @@ def _correct(a: _Track, points: Array, trust: Array) -> tuple[dict[Bone, Array],
         head, tail = _ends(bone)
         own = a.joints[:, tail] - a.joints[:, head]
         seen = points[:, tail] - points[:, head]
-        own_length = np.linalg.norm(own, axis=1)
-        stretch = np.linalg.norm(seen, axis=1) / own_length - 1
         weight = np.minimum(trust[:, head], trust[:, tail])
-        weight = weight / (1 + (stretch / HALF_TRUST_LENGTH) ** 2)
         turns[bone] = _swing(np.einsum("nij,nj->ni", torso, own), seen, weight) @ torso
     for bone, before in _FOLLOWS.items():
         turns[bone] = turns[before]

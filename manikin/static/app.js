@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
-import { openCamera } from "/static/cameras.js";
+import { openCamera, request, sleep } from "/static/cameras.js";
 
 const COLORS = { L: "#3b82f6", R: "#f97316", C: "#e5e7eb" };
 const MAX_CLIP_SECONDS = 60;
@@ -17,7 +17,7 @@ let current = null;
 let viewer = null;
 let player = null; // Keeps an animation's overlay, 3D view, and slider in step.
 // { file, url, start, end, duration, recording? }; a two-camera recording's
-// { id, sent }, where `sent` resolves once this device's video has arrived.
+// { id, sent, upload }: see `openCamera`.
 let trim = null;
 let camera = null; // This device as one of two cameras.
 let upload = null; // The XMLHttpRequest sending a video, so it can be cancelled.
@@ -185,7 +185,7 @@ async function followRecording(shown) {
       if (trim !== shown) return;
       const both = received?.includes("side");
       note.textContent = both ? "Both videos arrived." : "Waiting for the second camera's video…";
-      upload.textContent = both ? "Animate" : "Use one camera";
+      upload.textContent = both ? "Animate" : "Don't wait";
       upload.disabled = false;
       if (both) return;
     }
@@ -198,10 +198,8 @@ async function animateRecording(shown) {
   $("trim-upload").disabled = true;
   const span = `start=${start.toFixed(3)}&end=${end.toFixed(3)}`;
   try {
-    const response = await fetch(`/api/recordings/${recording.id}/animate?${span}`, { method: "POST" });
-    const body = await response.json().catch(() => ({}));
+    await request(`/api/recordings/${recording.id}/animate?${span}`, { method: "POST" });
     if (trim !== shown) return; // Cancelled meanwhile.
-    if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
     current = { kind: "animation", id: recording.id };
     followAnimation(current);
   } catch (e) {
@@ -213,6 +211,7 @@ async function animateRecording(shown) {
 
 function cancelTrim() {
   const recording = trim?.recording;
+  recording?.upload.abort();
   restart({ videoStatus: !recording });
   if (recording) dismiss({ kind: "animation", id: recording.id }).then(refreshVideoStatus);
 }
@@ -354,8 +353,6 @@ async function loadAnimationPreview(item) {
     if (current === item) fail(`Could not load the preview: ${e.message}`);
   }
 }
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Preview
 
@@ -708,9 +705,9 @@ async function refreshVideoStatus() {
     ? `Your last video failed: ${status.error}`
     : recording
       ? "A two-camera recording is open on its main camera."
-    : status.state === "ready"
-      ? "Your video is ready to preview."
-      : "A video is being processed.";
+      : status.state === "ready"
+        ? "Your video is ready to preview."
+        : "A video is being processed.";
   $("video-status-view").textContent = failed ? "Dismiss" : recording ? "Discard" : "View";
   $("video-status").hidden = false;
 }
