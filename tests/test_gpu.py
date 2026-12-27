@@ -19,11 +19,12 @@ import numpy as np
 import pytest
 
 from manikin import __version__
-from manikin.animation import SMOOTHING_LEVELS, Animation, animation_file
+from manikin.animation import Animation, animation_file
 from manikin.animation_job import AnimationJob, Ready, process_clip
 from manikin.config import defaults
 from manikin.photo import Photo, decode_photo
 from manikin.pose import SKELETON, Bone, Joint, NoPerson, Pose, pose_file
+from manikin.root_motion import DEFAULT_SMOOTHING
 from manikin.weights import BACKEND_NAME, missing_weights_error
 from manikin.worker import WorkerBackend, sam_worker_backend
 
@@ -142,14 +143,13 @@ def kettlebell(
 def test_animation_matches_fixture(kettlebell: Animation) -> None:
     document = animation_file(
         kettlebell,
-        smoothing=SMOOTHING_LEVELS["light"],
+        smoothing=DEFAULT_SMOOTHING,
         backend=BACKEND_NAME,
         manikin_version=__version__,
     )
     if os.environ.get("MANIKIN_UPDATE_FIXTURES") == "1":
         ANIMATION_FIXTURE.write_text(json.dumps(document, separators=(",", ":")))
     expected = json.loads(ANIMATION_FIXTURE.read_text())
-    assert math.dist(document["camera"], expected["camera"]) < 0.05
     assert len(document["frames"]) == len(expected["frames"])
     for index, (got, want) in enumerate(zip(document["frames"], expected["frames"])):
         assert (got is None) == (want is None), index
@@ -158,7 +158,8 @@ def test_animation_matches_fixture(kettlebell: Animation) -> None:
 
 
 def _assert_pose_close(got: dict[str, Any], want: dict[str, Any], where: str) -> None:
-    assert math.dist(got["root"], want["root"]) < 0.05, where
+    for name, root in want["roots"].items():
+        assert math.dist(got["roots"][name], root) < 0.05, f"{where}: {name}"
     for bone, spec in want["bones"].items():
         for key in ("direction", "reference"):
             angle = _angle(got["bones"][bone][key], spec[key])

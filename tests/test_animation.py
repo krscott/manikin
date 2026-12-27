@@ -1,8 +1,6 @@
 import math
-from collections.abc import Sequence
 from dataclasses import replace
 
-import numpy as np
 import pytest
 
 from manikin.animation import (
@@ -13,9 +11,10 @@ from manikin.animation import (
     camera_position,
     leg_length,
     preview_json,
-    smoothed_roots,
+    raw_motion,
 )
 from manikin.pose import Bone, Joint, Pose
+from manikin.root_motion import SMOOTHINGS
 
 type Vec3 = tuple[float, float, float]
 
@@ -100,16 +99,18 @@ def test_a_crouched_start_stays_on_the_ground(standing: Pose, crouched: Pose) ->
 def test_animation_file(standing: Pose) -> None:
     animation = Animation(fps=30, frames=[standing, None, standing])
     document = animation_file(
-        animation, smoothing=0.1, backend="fake", manikin_version="0"
+        animation, smoothing="smooth", backend="fake", manikin_version="0"
     )
     assert document["format"] == ANIMATION_FORMAT
     assert document["fps"] == 30
-    assert document["smoothing"] == 0.1
+    assert document["smoothing"] == "smooth"
+    assert set(document["smoothings"]) == set(SMOOTHINGS)
     frames = document["frames"]
     assert len(frames) == 3
     assert frames[1] is None
     pose = frames[2]
-    assert pose["root"] == pytest.approx([0, 0, 0], abs=1e-4)
+    assert set(pose["roots"]) == set(SMOOTHINGS)
+    assert pose["roots"]["off"] == pytest.approx([0, 0, 0], abs=1e-4)
     assert set(pose["bones"]["thigh.L"]) == {"direction", "reference", "reference_axis"}
     assert document["leg_length"] == pytest.approx(leg_length(animation), abs=1e-4)
 
@@ -128,7 +129,7 @@ def test_preview_warns_about_gaps(sample_pose: Pose) -> None:
     preview = preview_json(Animation(fps=30, frames=[sample_pose, None]))
     assert preview["frames"][1] is None
     assert preview["warnings"] == ["No person found in 1 of 2 frames"]
-    assert set(preview["frames"][0]) == {"joints", "image_points"}
+    assert set(preview["frames"][0]) == {"joints", "image_points", "planted"}
 
 
 def test_camera_position(standing: Pose) -> None:
@@ -147,53 +148,29 @@ def test_camera_position(standing: Pose) -> None:
         assert animated.root[2] - camera[2] == pytest.approx(z - 0.05)
 
 
-CAMERA = (1.0, 4.0, 0.3)
-
-
-def smooth(roots: Sequence[Sequence[float] | None], seconds: float = 0.1) -> np.ndarray:
-    smoothed = smoothed_roots(roots, camera=CAMERA, fps=30, seconds=seconds)
-    return np.array([root for root in smoothed if root is not None])
-
-
-def roughness(values: np.ndarray) -> float:
-    return float(np.abs(np.diff(values, n=2)).max())
-
-
-def test_smoothing_steadies_distance_along_the_line_of_sight() -> None:
-    # Standing still, with a distance error that alternates between frames.
-    ray = np.array([0.0, 0.0, 0.0]) - CAMERA
-    roots = np.array([CAMERA + ray * (1 + 0.01 * (-1) ** i) for i in range(60)])
-    smoothed = smooth(roots.tolist())
-    assert roughness(np.linalg.norm(roots - CAMERA, axis=1)) > 0.1
-    assert roughness(np.linalg.norm(smoothed - CAMERA, axis=1)) < 0.005
-    # Still in line with the same point in the video.
-    assert np.cross(smoothed - CAMERA, ray) == pytest.approx(0, abs=1e-9)
-
-
-def test_smoothing_keeps_steady_movement_through_gaps_and_to_the_ends() -> None:
-    # Walking straight away from the camera at 1.5 m/s.
-    ray = -np.array(CAMERA) / math.hypot(*CAMERA)
-    roots = [(CAMERA + ray * (3 + 1.5 * i / 30)).tolist() for i in range(60)]
-    gaps = [None if 20 <= i < 30 else root for i, root in enumerate(roots)]
-    smoothed = smoothed_roots(gaps, camera=CAMERA, fps=30, seconds=0.2)
-    assert [root is None for root in smoothed] == [root is None for root in gaps]
-    expected = [root for root in gaps if root is not None]
-    assert smooth(gaps, 0.2) == pytest.approx(np.array(expected))
-
-
-def test_smoothing_a_single_pose_keeps_it() -> None:
-    assert smooth([None, (0.1, 0.2, 0.3), None])[0] == pytest.approx((0.1, 0.2, 0.3))
-
-
-def test_preview_shifts_joints_by_smoothing_level(standing: Pose) -> None:
+def test_preview_smoothings_and_planted_feet(standing: Pose) -> None:
     # The hips, 5 cm below the pelvis, are level with the camera.
     frames = [
-        replace(standing, position=(0.0, 3.0 + 0.05 * (-1) ** i, 0.05))
+        replace(standing, position=(0.0, 3.0 + 0.01 * (-1) ** i, 0.05))
         for i in range(30)
     ]
-    shifts = preview_json(Animation(fps=30, frames=[*frames, None]))["smoothing"]
-    assert set(shifts) == {"off", "light", "strong"}
+    preview = preview_json(Animation(fps=30, frames=[*frames, None]))
+    assert preview["default_smoothing"] in preview["smoothings"]
+    shifts = {name: each["shifts"] for name, each in preview["smoothings"].items()}
     assert shifts["off"] == [[0, 0, 0]] * 30 + [None]
-    # The error is along camera Y, which is the character's Y here.
-    assert abs(shifts["light"][15][1]) == pytest.approx(0.05, abs=0.005)
-    assert shifts["light"][15][::2] == pytest.approx([0, 0])
+    for name in ("smooth", "hold_feet"):
+        # The error is along camera Y, which is the character's Y here.
+        assert abs(shifts[name][15][1]) == pytest.approx(0.01, abs=0.002)
+        assert shifts[name][15][::2] == pytest.approx([0, 0])
+    assert preview["frames"][15]["planted"] == ["ball.L", "ball.R"]
+
+
+def test_feet_outside_the_picture_are_left_out(standing: Pose) -> None:
+    points = {**standing.image_points, Joint.BALL_L: (10.0, 48.0)}
+    motion = raw_motion(
+        Animation(fps=30, frames=[replace(standing, image_points=points), None])
+    )
+    frame, gap = motion.frames
+    assert frame is not None and gap is None
+    assert set(frame.feet) == {Joint.BALL_R}
+    assert frame.feet[Joint.BALL_R][2] == pytest.approx(motion.ground)

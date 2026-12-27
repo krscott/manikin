@@ -27,10 +27,16 @@ and choosing the density in Blender, where the motion is seen, avoids
 recapturing.
 
 The distance from the camera is noisy enough to shake the whole body, so it is
-smoothed, but the file keeps the raw root motion, with the smoothing chosen in
-the preview and the camera's position beside it. The add-on applies the
-smoothing at import, where it can be changed, again without recapturing. Only
-distance is smoothed: smoothing the joints would soften fast moves.
+smoothed. The file holds the root motion from every smoothing, including the raw
+one, and marks the one chosen in the preview. It can be changed at import, again
+without recapturing. Only distance is smoothed: smoothing the joints would
+soften fast moves.
+
+Distance also drifts slowly, so feet slide toward and away from the camera. A
+planted foot stays still in the video whatever its estimated distance, so plants
+can be found without trusting distance and then used to correct it. By default,
+the hips' distances are chosen so that each plant stays near its own average
+position. Leg poses are kept as estimated, so a little sliding remains.
 
 ## Considered options
 
@@ -39,5 +45,10 @@ distance is smoothed: smoothing the joints would soften fast moves.
   folder importer anyway.
 - Sampling frames on the phone at capture time: faster, but fixes key density
   before the result can be seen.
-- Saving smoothed root motion: the add-on would need no smoothing of its own, but
-  a poor choice on the phone could not be undone.
+- Saving only the chosen root motion: a poor choice on the phone could not be
+  undone.
+- Saving the raw root motion for the add-on to smooth: the add-on can't import
+  manikin, so it would need a copy of every smoothing, and finding plants needs
+  image positions that the file doesn't hold.
+- Holding feet exactly with leg IK: it changes the estimated leg poses, and a foot
+  wrongly taken as planted would bend the leg.

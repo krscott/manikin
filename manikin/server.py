@@ -46,6 +46,7 @@ from manikin.pose import (
     out_of_frame_joints,
     preview_edges,
 )
+from manikin.root_motion import SMOOTHINGS
 from manikin.saved_pose import (
     SaveError,
     make_staging_dir,
@@ -274,13 +275,11 @@ def create_app(
         name = await _read_text(request, "name")
         if isinstance(name, Response):
             return name
-        level = await _read_text(request, "smoothing")
-        if isinstance(level, Response):
-            return level
-        smoothing = anim.SMOOTHING_LEVELS.get(level)
-        if smoothing is None:
-            levels = ", ".join(anim.SMOOTHING_LEVELS)
-            return _error(400, f"smoothing must be one of: {levels}")
+        smoothing = await _read_text(request, "smoothing")
+        if isinstance(smoothing, Response):
+            return smoothing
+        if smoothing not in SMOOTHINGS:
+            return _error(400, f"smoothing must be one of: {', '.join(SMOOTHINGS)}")
         if job is not found or found.state is not ready:
             # Accepted or retaken while reading the request.
             return _error(404, MISSING_ANIMATION)

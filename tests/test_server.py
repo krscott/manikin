@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from manikin.animation import SMOOTHING_LEVELS
 from manikin.pose import EstimateError, NoPerson, Pose
 from manikin.saved_pose import STAGING_PREFIX
 from manikin.server import ANIMATION_TTL, MAX_PHOTO_BYTES, PENDING_TTL, create_app
@@ -222,18 +221,18 @@ def test_video_preview_then_accept(
             f"/api/animations/{created['id']}/accept", json={"smoothing": "max"}
         )
         assert bad.status_code == 400
-        assert "off, light, strong" in bad.json()["error"]
+        assert "off, smooth, hold_feet" in bad.json()["error"]
 
         accepted = c.post(
             f"/api/animations/{created['id']}/accept",
-            json={"name": "Hop", "smoothing": "strong"},
+            json={"name": "Hop", "smoothing": "smooth"},
         )
         assert accepted.json() == {"saved": "20261121-120000-hop"}
         saved = tmp_path / "20261121-120000-hop"
         assert sorted(p.name for p in saved.iterdir()) == ["animation.json", "clip.mp4"]
         document = json.loads((saved / "animation.json").read_text())
         assert document["frames"][1] is None
-        assert document["smoothing"] == SMOOTHING_LEVELS["strong"]
+        assert document["smoothing"] == "smooth"
         assert staging_dirs(tmp_path) == []
 
         again = c.post(f"/api/animations/{created['id']}/accept", json={})

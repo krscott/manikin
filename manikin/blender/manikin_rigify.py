@@ -15,13 +15,13 @@ own proportions, rest pose, and bone roll.
 An animation is a pose per video frame, plus the movement of the hips'
 midpoint. The add-on keys every Nth scene frame, and moves the `torso` control
 so the rig's hips follow that movement, scaled from the subject's leg length to
-the rig's. The file holds the raw movement; the add-on smooths the hips' distance
-from the camera before choosing the keyed frames.
+the rig's. The file holds that movement once for each of its smoothings, and the
+add-on uses the chosen one.
 """
 
+import functools
 import json
 import math
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,7 @@ from mathutils import Euler, Matrix, Quaternion, Vector
 bl_info = {
     "name": "manikin pose importer",
     "author": "manikin",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "File > Import > manikin pose / manikin animation (.json)",
     "description": "Apply a pose or animation captured by manikin to a Rigify rig",
@@ -44,10 +44,6 @@ POSE_FORMAT = "manikin-pose"
 POSE_FORMAT_VERSION = 1
 ANIMATION_FORMAT = "manikin-animation"
 ANIMATION_FORMAT_VERSION = 1
-
-# These levels and `smoothed_roots` are copies of those in manikin/animation.py.
-# Standard deviations in seconds for `smoothed_roots`.
-SMOOTHING_LEVELS = {"off": 0.0, "light": 0.1, "strong": 0.2}
 
 # Control moved by an animation's root motion, which places the hips: the
 # midpoint of the thighs' heads.
@@ -117,11 +113,19 @@ def load_animation_file(path: Path) -> dict[str, Any]:
     fps, leg = document.get("fps"), document.get("leg_length")
     if not (_number(fps) and fps > 0 and _number(leg) and leg > 0):
         raise PoseError(f"{path} has an invalid fps or leg_length")
-    smoothing = document.get("smoothing")
-    if not (_number(smoothing) and smoothing >= 0):
+    smoothings = document.get("smoothings")
+    if not isinstance(smoothings, dict) or not all(
+        isinstance(each, dict)
+        and isinstance(each.get("label"), str)
+        and isinstance(each.get("description"), str)
+        for each in smoothings.values()
+    ):
+        raise PoseError(
+            f"{path} has invalid smoothings. If an older manikin saved it, capture "
+            "the video again."
+        )
+    if document.get("smoothing") not in list(smoothings):
         raise PoseError(f"{path} has an invalid smoothing")
-    if not _valid_vector(document.get("camera"), nonzero=False):
-        raise PoseError(f"{path} has an invalid camera")
     frames = document.get("frames")
     if not isinstance(frames, list) or not frames:
         raise PoseError(f"{path} has no frames")
@@ -129,10 +133,11 @@ def load_animation_file(path: Path) -> dict[str, Any]:
         if pose is None:
             continue
         where = f"{path}, frame {index}"
-        if not isinstance(pose, dict) or not _valid_vector(
-            pose.get("root"), nonzero=False
+        roots = pose.get("roots") if isinstance(pose, dict) else None
+        if not isinstance(roots, dict) or not all(
+            _valid_vector(roots.get(name), nonzero=False) for name in smoothings
         ):
-            raise PoseError(f"{where} has an invalid root")
+            raise PoseError(f"{where} has invalid roots")
         _check_bones(pose.get("bones"), where=where)
     if all(pose is None for pose in frames):
         raise PoseError(f"{path} has no poses")
@@ -275,51 +280,6 @@ _MAX_PASSES = 8
 _TOLERANCE = math.radians(0.05)
 
 
-def smoothed_roots(
-    roots: Sequence[Sequence[float] | None],
-    *,
-    camera: Sequence[float],
-    fps: float,
-    seconds: float,
-) -> list[list[float] | None]:
-    """Smooth each root's distance from the camera, keeping its line of sight.
-
-    Distance is inferred from apparent size in each frame alone, so it is far
-    noisier than the rest of the movement. Each distance is read off a line
-    fitted to its neighbors, with Gaussian weights of standard deviation
-    `seconds`. Unlike an average, a line doesn't pull the ends of a clip that
-    starts or stops mid-movement toward its middle.
-    """
-    if seconds <= 0:
-        return [None if root is None else list(root) for root in roots]
-    distances = [None if root is None else math.dist(root, camera) for root in roots]
-    reach = math.ceil(4 * seconds * fps)
-    result: list[list[float] | None] = []
-    for i, root in enumerate(roots):
-        if root is None:
-            result.append(None)
-            continue
-        # Weighted sums for a least-squares line through (time from i, distance).
-        w0 = w1 = w2 = d0 = d1 = 0.0
-        for j in range(max(0, i - reach), min(len(roots), i + reach + 1)):
-            distance = distances[j]
-            if distance is None:
-                continue
-            t = (j - i) / fps
-            x = t / seconds
-            w = math.exp(-x * x / 2)
-            w0 += w
-            w1 += w * t
-            w2 += w * t * t
-            d0 += w * distance
-            d1 += w * t * distance
-        spread = w0 * w2 - w1 * w1
-        fitted = (w2 * d0 - w1 * d1) / spread if spread > 0 else d0 / w0
-        ratio = fitted / (distances[i] or 1.0)
-        result.append([c + (r - c) * ratio for r, c in zip(root, camera)])
-    return result
-
-
 def apply_animation(
     rig: bpy.types.Object,
     document: dict[str, Any],
@@ -327,12 +287,11 @@ def apply_animation(
     start_frame: int,
     key_step: int,
     root_motion: bool,
-    smoothing: float,
+    smoothing: str,
 ) -> tuple[list[int], float]:
     """Key every `key_step`-th scene frame from `start_frame`, and the last one.
 
-    `smoothing` is how strongly to smooth root motion's distance from the camera,
-    as the `seconds` of `smoothed_roots`.
+    `smoothing` names one of the document's smoothings, for root motion.
 
     Scene frames take the nearest video frame's pose; frames without a pose are
     skipped, so Blender interpolates across them. Existing keys on the keyed
@@ -350,18 +309,12 @@ def apply_animation(
     if offsets[-1] != last:
         offsets.append(last)
     scale = _leg_length(rig) / document["leg_length"]
-    roots = smoothed_roots(
-        [None if pose is None else pose["root"] for pose in frames],
-        camera=document["camera"],
-        fps=video_fps,
-        seconds=smoothing,
-    )
     nearest = [
         min(len(frames) - 1, round(offset / scene_fps * video_fps))
         for offset in offsets
     ]
     samples = [
-        (offset, frames[index], roots[index])
+        (offset, frames[index])
         for offset, index in zip(offsets, nearest)
         if frames[index] is not None
     ]
@@ -379,14 +332,14 @@ def apply_animation(
     _remove_keys(rig, channels, start_frame, start_frame + last)
 
     worst = 0.0
-    for offset, pose, root in samples:
+    for offset, pose in samples:
         scene.frame_set(start_frame + offset)
         errors = apply_pose(rig, pose, insert_keyframe=True)
         if root_motion:
-            _move_root(rig, Vector(root) * scale)
+            _move_root(rig, Vector(pose["roots"][smoothing]) * scale)
         worst = max(worst, *errors.values())
 
-    keyed = [start_frame + offset for offset, _, _ in samples]
+    keyed = [start_frame + offset for offset, _ in samples]
     scene.frame_end = max(scene.frame_end, start_frame + last)
     scene.frame_set(start_frame)
     return keyed, worst
@@ -626,6 +579,37 @@ class IMPORT_OT_manikin_pose(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
+@functools.lru_cache(maxsize=1)
+def _file_smoothings(path: Path, _modified: int) -> list[tuple[str, str, str]]:
+    try:
+        document = load_animation_file(path)
+    except PoseError:  # Reported when importing it.
+        return []
+    return [
+        (name, each["label"], each["description"])
+        for name, each in document["smoothings"].items()
+    ]
+
+
+def _smoothing_items(
+    operator: bpy.types.Operator, _: bpy.types.Context | None
+) -> list[tuple[str, str, str]]:
+    """The selected file's smoothings, so this add-on needs no list of its own."""
+    global _shown_smoothings
+    path = Path(operator.filepath)
+    try:
+        found = _file_smoothings(path, path.stat().st_mtime_ns)
+    except OSError:
+        found = []
+    saved = ("file", "As saved", "Use the choice made in manikin's preview")
+    _shown_smoothings = [saved, *found]
+    return _shown_smoothings
+
+
+# Blender doesn't keep the strings of dynamic enum items alive.
+_shown_smoothings: list[tuple[str, str, str]] = []
+
+
 class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
     """Key a manikin animation on the selected Rigify rig from the current frame"""
 
@@ -653,19 +637,18 @@ class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
     smoothing: EnumProperty(  # type: ignore
         name="Smooth distance",
         description=(
-            "Steady root motion toward and away from the camera, which is the "
-            "least accurate part of it"
+            "How to steady root motion toward and away from the camera, which is "
+            "the least accurate part of it"
         ),
-        items=(
-            ("file", "As saved", "Use the choice made in manikin's preview"),
-            ("off", "Off", "Use the raw movement"),
-            ("light", "Light", "Remove jitter"),
-            ("strong", "Strong", "Remove more wobble; softens quick steps"),
-        ),
-        default="file",
+        items=_smoothing_items,
+        default=0,
         # Don't carry one file's override over to the next import.
         options={"SKIP_SAVE"},
     )
+
+    def check(self, _: bpy.types.Context) -> bool:
+        """Having this makes the file browser set `filepath` on each selection."""
+        return False
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
@@ -679,7 +662,7 @@ class IMPORT_OT_manikin_animation(bpy.types.Operator, ImportHelper):
                 smoothing=(
                     document["smoothing"]
                     if self.smoothing == "file"
-                    else SMOOTHING_LEVELS[self.smoothing]
+                    else self.smoothing
                 ),
             )
         except PoseError as e:
