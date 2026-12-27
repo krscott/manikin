@@ -169,6 +169,23 @@ def test_hold_feet_keeps_hops_between_plants() -> None:
     assert travel > 0.45
 
 
+def test_hold_feet_adds_little_movement_to_hops_on_the_spot() -> None:
+    # 0.6 s on both feet, then 0.4 s in the air, with distance misjudged by a wave.
+    # Landings can't be told from real travel, so some of the wave remains.
+    roots: list[Vec3] = []
+    feet: list[dict[Joint, Vec3]] = []
+    for i in range(90):
+        flight = max(0.0, i / FPS % 1 - 0.6) / 0.4
+        hips: Array = np.array([0.0, 0.0, 0.16 * flight * (1 - flight)])
+        ray: Array = (hips - CAMERA_AT) / math.dist(hips, CAMERA)
+        body: Array = hips + ray * 0.1 * math.sin(2 * math.pi * i / FPS)
+        roots.append(vec3(body))
+        feet.append({LEFT: vec3(body + [0.1, 0, GROUND])})
+    raw = motion(roots, feet)
+    assert find_plants(raw)
+    assert np.ptp(distances(hold_feet(raw))) < 0.3
+
+
 @pytest.mark.parametrize("height", [0.3, 1.0])
 def test_hold_feet_keeps_the_length_of_a_walk_from_any_camera_height(
     height: float,

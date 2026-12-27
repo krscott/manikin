@@ -35,8 +35,9 @@ soften fast moves.
 Distance also drifts slowly, so feet slide toward and away from the camera. A
 planted foot stays still in the video whatever its estimated distance, so plants
 can be found mostly without trusting distance and then used to correct it. By
-default, the hips' smoothed distances are corrected so that each plant stays near
-its own average position. Leg poses are kept as estimated, so a little sliding remains.
+default, the hips' smoothed distances are corrected so that each plant stays
+near its own average position. Leg poses are kept as estimated, so a little
+sliding remains.
 
 ## Considered options
 

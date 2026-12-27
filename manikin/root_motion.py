@@ -90,7 +90,7 @@ PLANT_SPEED_ALONG_GROUND = 1.3
 
 # How strongly `hold_feet` avoids large and sudden corrections, relative to keeping
 # planted feet still.
-SMALL_CORRECTION = 0.05
+SMALL_CORRECTION = 0.1
 GRADUAL_CORRECTION = 8.0  # At 30 fps.
 
 
@@ -105,7 +105,7 @@ def find_plants(motion: RawMotion) -> list[Plant]:
     """Where a foot stays still on the ground.
 
     The camera is still, so a planted foot also stays still in the picture. That
-    barely depends on the estimated distance, which is what plants correct.
+    mostly doesn't depend on the estimated distance, which is what plants correct.
     """
     steadied = _steadied(motion)
     shortest = max(2, round(PLANT_SECONDS * motion.fps))
