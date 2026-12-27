@@ -22,10 +22,21 @@ from manikin.mhr import (
     project,
 )
 from manikin.person import find_person
-from manikin.pose import EstimateError, Joint, NoPerson, Pose, Vec2
+from manikin.pose import (
+    EstimateError,
+    Joint,
+    NoPerson,
+    Pose,
+    Vec2,
+    out_of_frame_joints,
+)
 from manikin.weights import HF_REPO, HF_REVISION, missing_weights_error
 
 log = logging.getLogger(__name__)
+
+# Share of a body's joints. With more than this outside the image, the pose is
+# mostly a guess, or there is no person.
+MAX_JOINTS_OUTSIDE = 2 / 3
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -141,7 +152,7 @@ def _estimate(
 
     bounds = None if previous is None else np.array(previous.bounds)
     with _quiet():
-        person = find_person(estimate, bounds=bounds, image_size=size)
+        person = find_person(estimate, bounds=bounds)
     if person is None:
         return NoPerson()
     out = person.output
@@ -163,7 +174,7 @@ def _estimate(
     image_points: dict[Joint, Vec2] = {
         joint: (float(x), float(y)) for joint, (x, y) in zip(joints, pixels)
     }
-    return pose_from_mhr(
+    pose = pose_from_mhr(
         posed=posed,
         rest=loaded.rest,
         image_points=image_points,
@@ -171,6 +182,9 @@ def _estimate(
         bounds=person.bounds,
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
     )
+    if len(out_of_frame_joints(pose)) > MAX_JOINTS_OUTSIDE * len(joints):
+        return NoPerson()
+    return pose
 
 
 def _numpy(tensor: Any) -> Array:

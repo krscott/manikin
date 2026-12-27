@@ -7,7 +7,6 @@ import pytest
 from manikin.mhr import Array
 from manikin.person import MAX_PASSES, find_person, overlap, points_bounds
 
-SIZE = (100, 80)
 PERSON = np.array([20.0, 10.0, 40.0, 70.0])
 
 
@@ -26,7 +25,7 @@ def model(
 
 def test_whole_image_guess_is_checked_on_its_own_bounds() -> None:
     estimate, calls = model(lambda _: PERSON)
-    person = find_person(estimate, bounds=None, image_size=SIZE)
+    person = find_person(estimate, bounds=None)
     assert person is not None and person.bounds == tuple(PERSON)
     assert len(calls) == 2 and calls[0] is None
     assert calls[1] == pytest.approx(PERSON)
@@ -34,7 +33,7 @@ def test_whole_image_guess_is_checked_on_its_own_bounds() -> None:
 
 def test_person_near_the_given_bounds_needs_no_search() -> None:
     estimate, calls = model(lambda _: PERSON)
-    assert find_person(estimate, bounds=PERSON + 0.2, image_size=SIZE) is not None
+    assert find_person(estimate, bounds=PERSON + 0.2) is not None
     assert len(calls) == 1
 
 
@@ -43,19 +42,13 @@ def test_body_that_never_settles_is_not_a_person() -> None:
         return PERSON if bounds is None else bounds + [6, 0, 6, 0]
 
     estimate, calls = model(drift)
-    assert find_person(estimate, bounds=None, image_size=SIZE) is None
+    assert find_person(estimate, bounds=None) is None
     assert len(calls) == MAX_PASSES
 
 
-def test_body_outside_the_image_is_not_a_person() -> None:
-    estimate, calls = model(lambda _: np.array([-30.0, 10.0, -10.0, 70.0]))
-    assert find_person(estimate, bounds=None, image_size=SIZE) is None
-    assert len(calls) == 1
-
-
-def test_points_bounds_are_clipped_to_the_image() -> None:
-    points = np.array([[-5.0, 10.0], [50.0, 95.0]])
-    assert points_bounds(points, image_size=SIZE).tolist() == [0, 10, 50, 80]
+def test_bounds_are_not_clipped_to_the_image() -> None:
+    points = np.array([[-5.0, 10.0], [50.0, 95.0], [20.0, 30.0]])
+    assert points_bounds(points).tolist() == [-5, 10, 50, 95]
 
 
 def test_overlap() -> None:

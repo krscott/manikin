@@ -9,7 +9,7 @@ import numpy as np
 from manikin.mhr import Array
 from manikin.pose import Box
 
-# A person's bounds usually settle in 2 or 3 passes.
+# A person's bounds usually settle within 3 passes.
 MAX_PASSES = 6
 # Lower values accept background objects whose bounds happen to move slowly.
 SETTLED_OVERLAP = 0.95
@@ -25,7 +25,6 @@ def find_person(
     estimate: Callable[[Array | None], dict[str, Any]],
     *,
     bounds: Array | None,
-    image_size: tuple[int, int],
 ) -> Person | None:
     """The model's output for the person in the image, or None if there is none.
 
@@ -38,21 +37,21 @@ def find_person(
     """
     for _ in range(MAX_PASSES):
         output = estimate(bounds)
-        found = points_bounds(output["pred_keypoints_2d"], image_size=image_size)
+        found = points_bounds(output["pred_keypoints_2d"])
         if bounds is not None and overlap(bounds, found) >= SETTLED_OVERLAP:
             x0, y0, x1, y1 = (float(v) for v in found)
             return Person(output=output, bounds=(x0, y0, x1, y1))
-        if np.any(found[2:] <= found[:2]):  # Outside the image.
-            return None
         bounds = found
     return None
 
 
-def points_bounds(points: Array, *, image_size: tuple[int, int]) -> Array:
-    """The box around the points as x0, y0, x1, y1, clipped to the image."""
-    low = np.clip(points.min(axis=0), 0, image_size)
-    high = np.clip(points.max(axis=0), 0, image_size)
-    return np.concatenate([low, high])
+def points_bounds(points: Array) -> Array:
+    """The box around the points as x0, y0, x1, y1.
+
+    It can extend past the image. Clipped to the image, a body invented mostly
+    outside it would seem to settle, as only the sliver inside is compared.
+    """
+    return np.concatenate([points.min(axis=0), points.max(axis=0)])
 
 
 def overlap(a: Array, b: Array) -> float:
