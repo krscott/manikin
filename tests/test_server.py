@@ -23,13 +23,15 @@ class FakeBackend:
         """`result`, or a function from the image's index to its result."""
         self.result = result
         self.images: list[np.ndarray] = []
+        self.previous: list[Pose | None] = []
 
     @property
     def loaded(self) -> bool:
         return bool(self.images)
 
-    def estimate(self, image: np.ndarray) -> Result:
+    def estimate(self, image: np.ndarray, previous: Pose | None = None) -> Result:
         self.images.append(image)
+        self.previous.append(previous)
         if callable(self.result):
             return self.result(len(self.images) - 1)
         return self.result
@@ -123,7 +125,7 @@ def test_errors(tmp_path: Path, jpeg_bytes: bytes, clock: Clock) -> None:
     backend = FakeBackend(NoPerson())
     with client(backend, tmp_path, clock) as c:
         assert upload(c, jpeg_bytes) == {
-            "error": "No person found in the photo",
+            "error": "No person found in the photo. Try again from closer.",
             "status": 422,
         }
         bad = upload(c, b"nope")
@@ -204,6 +206,8 @@ def test_video_preview_then_accept(
         assert created["status"] == 200
         status = wait_for_job(c, created["id"])
         assert status["state"] == "ready", status
+        # Each frame follows the person from the frame before, if one was found.
+        assert backend.previous[:4] == [None, sample_pose, None, sample_pose]
         assert c.get("/api/animations/current").json()["id"] == created["id"]
 
         preview = c.get(f"/api/animations/{created['id']}/preview").json()

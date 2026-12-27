@@ -24,7 +24,7 @@ from manikin.weights import BACKEND_NAME
 
 log = logging.getLogger(__name__)
 
-type Estimate = Callable[[np.ndarray], Pose | NoPerson | EstimateError]
+type Estimate = Callable[[np.ndarray, Pose | None], Pose | NoPerson | EstimateError]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -60,14 +60,20 @@ class WorkerBackend:
     def loaded(self) -> bool:
         return self._worker is not None
 
-    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image."""
+    def estimate(
+        self, image: np.ndarray, previous: Pose | None = None
+    ) -> Pose | NoPerson | EstimateError:
+        """Estimate the pose of the person in an upright RGB image.
+
+        For a frame of a clip, `previous` is the person's pose in the frame
+        before, to follow them instead of searching the whole image.
+        """
         with self._lock:
             # The system may have killed an idle worker, such as to free memory.
             if self._worker is None or not self._worker.process.is_alive():
                 self._stop()
                 self._worker = _start(self._create)
-            result = _request(self._worker, image)
+            result = _request(self._worker, image, previous)
             self._last_used = self._clock()
             if isinstance(result, EstimateError):
                 # Free the GPU, which may be out of memory, and start afresh.
@@ -120,9 +126,11 @@ def _start(create: Callable[[], Estimate]) -> _Worker:
     return _Worker(process=process, connection=ours)
 
 
-def _request(worker: _Worker, image: np.ndarray) -> Pose | NoPerson | EstimateError:
+def _request(
+    worker: _Worker, image: np.ndarray, previous: Pose | None
+) -> Pose | NoPerson | EstimateError:
     try:
-        worker.connection.send(image)
+        worker.connection.send((image, previous))
         result: Pose | NoPerson | EstimateError = worker.connection.recv()
         return result
     except (EOFError, OSError):
@@ -144,7 +152,7 @@ def _work(
     estimate = create()
     while True:
         try:
-            image = connection.recv()
+            image, previous = connection.recv()
         except EOFError:  # The server is gone.
             return
-        connection.send(estimate(image))
+        connection.send(estimate(image, previous))

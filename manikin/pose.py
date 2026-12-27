@@ -234,8 +234,14 @@ class PoseBackend(Protocol):
     @property
     def loaded(self) -> bool: ...
 
-    def estimate(self, image: np.ndarray) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image."""
+    def estimate(
+        self, image: np.ndarray, previous: Pose | None = None
+    ) -> Pose | NoPerson | EstimateError:
+        """Estimate the pose of the person in an upright RGB image.
+
+        For a frame of a clip, `previous` is the person's pose in the frame
+        before, to follow them instead of searching the whole image.
+        """
         ...
 
     def unload_if_idle(self) -> bool:

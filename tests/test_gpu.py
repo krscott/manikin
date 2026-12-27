@@ -23,7 +23,7 @@ from manikin.animation import SMOOTHING_LEVELS, Animation, animation_file
 from manikin.animation_job import AnimationJob, Ready, process_clip
 from manikin.config import defaults
 from manikin.photo import Photo, decode_photo
-from manikin.pose import SKELETON, Bone, Joint, Pose, pose_file
+from manikin.pose import SKELETON, Bone, Joint, NoPerson, Pose, pose_file
 from manikin.weights import BACKEND_NAME, missing_weights_error
 from manikin.worker import WorkerBackend, sam_worker_backend
 
@@ -90,6 +90,15 @@ def test_image_points_land_on_the_person(kungfu: tuple[Photo, Pose]) -> None:
     # Rough bounds of the person in the 960x1440 photo.
     for joint, (x, y) in pose.image_points.items():
         assert 250 < x < 900 and 550 < y < 1250, f"{joint} at {(x, y)}"
+
+
+def test_scenery_has_no_person(
+    backend: WorkerBackend, kungfu: tuple[Photo, Pose]
+) -> None:
+    """The model returns a body for any image; the backend must reject it."""
+    photo, _ = kungfu
+    above_the_person = np.asarray(photo.image)[:500]
+    assert backend.estimate(above_the_person) == NoPerson()
 
 
 def test_all_bones_present(kungfu: tuple[Photo, Pose]) -> None:
