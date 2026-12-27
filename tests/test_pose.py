@@ -6,6 +6,7 @@ from manikin.pose import (
     SKELETON,
     Joint,
     Pose,
+    mostly_out_of_frame,
     out_of_frame_joints,
     pose_file,
     preview_edges,
@@ -37,3 +38,16 @@ def test_out_of_frame(sample_pose: Pose) -> None:
 def test_preview_edges_use_known_joints() -> None:
     edges = preview_edges()
     assert {j for edge in edges for j in edge} == set(Joint)
+
+
+def test_mostly_out_of_frame(sample_pose: Pose) -> None:
+    def with_outside(count: int) -> Pose:
+        points = {
+            joint: (-1.0, 20.0) if i < count else (10.0, 20.0)
+            for i, joint in enumerate(Joint)
+        }
+        return replace(sample_pose, image_points=points)
+
+    assert len(Joint) == 28
+    assert not mostly_out_of_frame(with_outside(18))
+    assert mostly_out_of_frame(with_outside(19))

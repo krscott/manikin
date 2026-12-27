@@ -225,7 +225,8 @@ the same axes as `root`.
 
 - One person per photo or video. With several people, the result is unpredictable.
 - A person who is small, partly hidden, or mostly outside the picture may not be
-  found, especially in the first frame of a video. Frames where no person is found are gaps in the animation.
+  found, especially in the first frame of a video. Frames where no person is
+  found are gaps in the animation.
 - The whole body should be in the photo; joints outside it are guesses.
 - Rigify's spine gives two adjacent segments the same twist source, so spine
   twist can be off by a few degrees.

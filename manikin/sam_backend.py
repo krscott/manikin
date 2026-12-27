@@ -28,15 +28,11 @@ from manikin.pose import (
     NoPerson,
     Pose,
     Vec2,
-    out_of_frame_joints,
+    mostly_out_of_frame,
 )
 from manikin.weights import HF_REPO, HF_REVISION, missing_weights_error
 
 log = logging.getLogger(__name__)
-
-# Share of a body's joints. With more than this outside the image, the pose is
-# mostly a guess, or there is no person.
-MAX_JOINTS_OUTSIDE = 2 / 3
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -182,9 +178,7 @@ def _estimate(
         bounds=person.bounds,
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
     )
-    if len(out_of_frame_joints(pose)) > MAX_JOINTS_OUTSIDE * len(joints):
-        return NoPerson()
-    return pose
+    return NoPerson() if mostly_out_of_frame(pose) else pose
 
 
 def _numpy(tensor: Any) -> Array:

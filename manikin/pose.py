@@ -190,6 +190,11 @@ def out_of_frame_joints(pose: Pose) -> list[Joint]:
     ]
 
 
+def mostly_out_of_frame(pose: Pose) -> bool:
+    """Whether the pose is mostly a guess, or invented where there is no person."""
+    return len(out_of_frame_joints(pose)) > len(pose.image_points) * 2 / 3
+
+
 def preview_edges() -> list[tuple[Joint, Joint]]:
     return [(spec.head, spec.tail) for spec in SKELETON.values()] + list(CONNECTORS)
 

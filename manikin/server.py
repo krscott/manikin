@@ -148,7 +148,8 @@ def create_app(
         if isinstance(pose, NoPerson):
             return _error(
                 422,
-                "No person found in the photo. Try again from closer, with the whole body in view.",
+                "No person found in the photo. Get the whole body in view, and "
+                "move closer if they are small in the picture.",
             )
         if isinstance(pose, EstimateError):
             return _error(422, pose.message)
