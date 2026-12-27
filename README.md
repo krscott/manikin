@@ -101,8 +101,9 @@ add-on after upgrading manikin; it refuses `pose.json` and `animation.json`
 versions it does not know.
 
 To apply an animation, use File > Import > manikin animation (.json) and pick a
-saved `animation.json`. It keys the first pose on the current frame and later
-poses at the scene's frame rate, extending the scene's end frame if needed:
+saved `animation.json`. The clip starts on the current frame and plays at the
+scene's frame rate, extending the scene's end frame if needed. Frames where no
+person was found get no key:
 
 - **Key every N frames** (default 4): how many scene frames apart to key.
   Blender interpolates between keys. Importing again at the same frame and

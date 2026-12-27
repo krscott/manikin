@@ -21,7 +21,7 @@ from manikin.mhr import (
     pose_from_mhr,
     project,
 )
-from manikin.person import find_person, points_bounds
+from manikin.person import find_person
 from manikin.pose import EstimateError, Joint, NoPerson, Pose, Vec2
 from manikin.weights import HF_REPO, HF_REVISION, missing_weights_error
 
@@ -42,13 +42,8 @@ class SamBackend:
         self._loaded: _Loaded | None = None
 
     def estimate(
-        self, image: np.ndarray, previous: Pose | None = None
+        self, image: np.ndarray, previous: Pose | None
     ) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image.
-
-        For a frame of a clip, `previous` is the person's pose in the frame
-        before, to follow them instead of searching the whole image.
-        """
         try:
             return self._load_and_estimate(image, previous)
         except RuntimeError as e:
@@ -136,22 +131,20 @@ def _estimate(
     height, width = image.shape[:2]
     size = (width, height)
 
-    def estimate(bounds: Array | None) -> dict[str, Any] | None:
+    def estimate(bounds: Array | None) -> dict[str, Any]:
         outputs: list[dict[str, Any]] = loaded.estimator.process_one_image(
             image,
             bboxes=None if bounds is None else bounds[None],
             inference_type="body",
         )
-        return outputs[0] if outputs else None
+        return outputs[0]  # One for each of the bounds.
 
-    bounds: Array | None = None
-    if previous is not None:
-        points = np.array(list(previous.image_points.values()))
-        bounds = points_bounds(points, image_size=size)
+    bounds = None if previous is None else np.array(previous.bounds)
     with _quiet():
-        out = find_person(estimate, bounds=bounds, image_size=size)
-    if out is None:
+        person = find_person(estimate, bounds=bounds, image_size=size)
+    if person is None:
         return NoPerson()
+    out = person.output
 
     flip = np.array([1.0, -1.0, -1.0])  # SAM 3D Body camera frame -> MHR frame.
     posed = MhrState(
@@ -175,6 +168,7 @@ def _estimate(
         rest=loaded.rest,
         image_points=image_points,
         image_size=size,
+        bounds=person.bounds,
         camera_offset=out["pred_cam_t"].astype(np.float64) * flip,
     )
 

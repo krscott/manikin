@@ -63,11 +63,6 @@ class WorkerBackend:
     def estimate(
         self, image: np.ndarray, previous: Pose | None = None
     ) -> Pose | NoPerson | EstimateError:
-        """Estimate the pose of the person in an upright RGB image.
-
-        For a frame of a clip, `previous` is the person's pose in the frame
-        before, to follow them instead of searching the whole image.
-        """
         with self._lock:
             # The system may have killed an idle worker, such as to free memory.
             if self._worker is None or not self._worker.process.is_alive():

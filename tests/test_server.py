@@ -125,7 +125,7 @@ def test_errors(tmp_path: Path, jpeg_bytes: bytes, clock: Clock) -> None:
     backend = FakeBackend(NoPerson())
     with client(backend, tmp_path, clock) as c:
         assert upload(c, jpeg_bytes) == {
-            "error": "No person found in the photo. Try again from closer.",
+            "error": "No person found in the photo. Try again from closer, with the whole body in view.",
             "status": 422,
         }
         bad = upload(c, b"nope")

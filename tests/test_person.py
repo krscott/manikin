@@ -26,7 +26,8 @@ def model(
 
 def test_whole_image_guess_is_checked_on_its_own_bounds() -> None:
     estimate, calls = model(lambda _: PERSON)
-    assert find_person(estimate, bounds=None, image_size=SIZE) is not None
+    person = find_person(estimate, bounds=None, image_size=SIZE)
+    assert person is not None and person.bounds == tuple(PERSON)
     assert len(calls) == 2 and calls[0] is None
     assert calls[1] == pytest.approx(PERSON)
 
@@ -47,12 +48,9 @@ def test_body_that_never_settles_is_not_a_person() -> None:
 
 
 def test_body_outside_the_image_is_not_a_person() -> None:
-    estimate, _ = model(lambda _: np.array([-30.0, 10.0, -10.0, 70.0]))
+    estimate, calls = model(lambda _: np.array([-30.0, 10.0, -10.0, 70.0]))
     assert find_person(estimate, bounds=None, image_size=SIZE) is None
-
-
-def test_no_output_is_not_a_person() -> None:
-    assert find_person(lambda _: None, bounds=None, image_size=SIZE) is None
+    assert len(calls) == 1
 
 
 def test_points_bounds_are_clipped_to_the_image() -> None:

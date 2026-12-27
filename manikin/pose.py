@@ -14,6 +14,7 @@ import numpy as np
 
 type Vec2 = tuple[float, float]
 type Vec3 = tuple[float, float, float]
+type Box = tuple[float, float, float, float]
 
 POSE_FORMAT = "manikin-pose"
 POSE_FORMAT_VERSION = 1
@@ -174,6 +175,9 @@ class Pose:
     # Pixel positions in the upright photo, for overlays.
     image_points: Mapping[Joint, Vec2]
     image_size: tuple[int, int]
+    # The box around the person in those pixels as x0, y0, x1, y1, to find them in
+    # the next frame of a clip. It covers fingers and heels, which have no `Joint`.
+    bounds: Box
 
 
 def out_of_frame_joints(pose: Pose) -> list[Joint]:

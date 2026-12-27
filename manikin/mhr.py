@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from manikin.pose import SKELETON, Bone, BoneFrame, Joint, Pose, Vec2, Vec3
+from manikin.pose import SKELETON, Bone, BoneFrame, Box, Joint, Pose, Vec2, Vec3
 
 type Array = NDArray[np.float64]
 
@@ -186,6 +186,7 @@ def pose_from_mhr(
     rest: MhrState,
     image_points: Mapping[Joint, Vec2],
     image_size: tuple[int, int],
+    bounds: Box,
     camera_offset: Array,
 ) -> Pose:
     """Convert posed MHR state to a pose.
@@ -228,6 +229,7 @@ def pose_from_mhr(
         },
         image_points=image_points,
         image_size=image_size,
+        bounds=bounds,
         facing=facing,
         position=_vec3(_TO_CHARACTER @ (pelvis + camera_offset)),
     )
