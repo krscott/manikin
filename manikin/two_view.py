@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import least_squares
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from manikin.mhr import Array, facing_angle, rotation_z
 from manikin.pose import (
@@ -34,6 +34,12 @@ from manikin.pose import (
 MAX_SYNC_ERROR = 0.5
 # Correlation of the views' movement needed to trust it over the clocks.
 MIN_SYNC_CORRELATION = 0.6
+# Repeated movement matches at several shifts. Of those whose correlation is this
+# close to the best, the one nearest the clocks' time is used.
+SAME_CORRELATION = 0.03
+# Correlation that a match beyond MAX_SYNC_ERROR must gain over the clocks' time
+# to show that the clocks are wrong.
+CLEARLY_BETTER = 0.1
 # Side poses this far apart in seconds are not interpolated between.
 MAX_GAP = 0.25
 MIN_SHARED_FRAMES = 15
@@ -46,6 +52,12 @@ MAX_MEDIAN_DISAGREEMENT = 0.05
 # seen by both cameras counts half.
 HALF_TRUST_MISS = 0.05
 HALF_TRUST_LENGTH = 0.25
+# Average trust in the joints that place the body, below which a frame's side view
+# is not used. It is about 0 where the side camera follows someone else.
+MIN_FRAME_TRUST = 0.3
+# Meters from the usual correction of the body's position, beyond which the side
+# camera must be following someone else. One camera's own error varies less.
+MAX_UNUSUAL_SHIFT = 0.5
 FIT_FRAMES = 60
 # Actual focal lengths relative to the one the backend assumes, which is the
 # image's diagonal. Phones' main cameras and webcams see about 55 to 80 degrees
@@ -63,10 +75,27 @@ class View:
     poses: Sequence[Pose | None]
 
 
+@dataclass(frozen=True, kw_only=True)
+class Combined:
+    """The main view's poses, corrected by the side view."""
+
+    poses: Sequence[Pose | None]
+    # The share of poses measured from both views. The others take their
+    # correction from the nearest measured ones.
+    measured: float
+
+
 @dataclass(frozen=True)
 class MatchError:
     message: str
 
+
+DONT_MATCH = (
+    "the two views don't match; keep both cameras still, with only one person in view"
+)
+
+# scipy-stubs leaves part of the constructors' overloads unknown.
+_ROTATION: Any = Rotation
 
 _JOINTS = tuple(Joint)
 _INDEX = {joint: i for i, joint in enumerate(_JOINTS)}
@@ -180,18 +209,20 @@ class _Rig:
     side_focal: float
 
 
-def combine_views(main: View, side: View) -> list[Pose | None] | MatchError:
-    """The main view's poses with positions and bones corrected by the side view.
+def combine_views(main: View, side: View) -> Combined | MatchError:
+    """Correct the main view's positions and bones with the side view.
 
-    Bones keep their twist from the main view. Where the views disagree, or the
-    side camera didn't see the person, the main view's pose is kept.
+    Bones keep their twist from the main view. Frames that the side camera can't
+    correct, because it lost the person or sees something else, interpolate the
+    correction between their neighbors so that the body doesn't jump.
     """
-    seen = [i for i, pose in enumerate(main.poses) if pose is not None]
     a = _track(main)
     b = _track(side)
     if len(a.times) < 2 or len(b.times) < 2:
         return MatchError("the second camera saw no person")
     offset = _sync(a, b)
+    if isinstance(offset, MatchError):
+        return offset
     shared, resampled = _resample(b, a.times + offset)
     if len(shared) < MIN_SHARED_FRAMES:
         return MatchError("the second camera saw the person in too few frames")
@@ -203,26 +234,31 @@ def combine_views(main: View, side: View) -> list[Pose | None] | MatchError:
     if error is not None:
         return error
 
-    turns, positions = _correct(both, points, miss, resampled.visible)
-    # Every frame needs the actual focal length and the same correction, or the
-    # body would jump where the side camera loses the person.
+    trust = _trust(both, resampled, miss)
+    usable = trust[:, _ANCHORS].mean(axis=1) > MIN_FRAME_TRUST
+    if np.count_nonzero(usable) < MIN_SHARED_FRAMES:
+        return MatchError(DONT_MATCH)
+    shared, both = shared[usable], both.at(np.flatnonzero(usable))
+    measured, positions = _correct(both, points[usable], trust[usable])
     base = a.position * np.array([1.0, rig.main_focal, 1.0])
     shift = positions - base[shared]
-    moved = base + np.stack(
-        [np.interp(a.times, a.times[shared], shift[:, axis]) for axis in range(3)],
-        axis=1,
-    )
-    corrected = list(main.poses)
-    row_of = {int(frame): row for row, frame in enumerate(shared)}
-    for i, frame in enumerate(seen):
-        pose = main.poses[frame]
-        assert pose is not None
-        pose = replace(pose, position=_vec3(moved[i]))
-        row = row_of.get(i)
-        if row is not None:
-            pose = _turned(pose, {bone: turn[row] for bone, turn in turns.items()})
-        corrected[frame] = pose
-    return corrected
+    unusual = np.linalg.norm(shift - np.median(shift, axis=0), axis=1)
+    usual = np.pad(unusual < MAX_UNUSUAL_SHIFT, 1, constant_values=True)
+    # Frames next to an unusual one can mix two people.
+    kept = np.flatnonzero(usual[:-2] & usual[1:-1] & usual[2:])
+    if len(kept) < MIN_SHARED_FRAMES:
+        return MatchError(DONT_MATCH)
+
+    times = both.times[kept]
+    at = np.clip(a.times, times[0], times[-1])
+    turns = {bone: _between(times, turn[kept], at) for bone, turn in measured.items()}
+    moved = base + _interpolate(times, shift[kept], at)
+    poses = list(main.poses)
+    seen = [(i, pose) for i, pose in enumerate(main.poses) if pose is not None]
+    for row, (frame, pose) in enumerate(seen):
+        turned = _turned(pose, {bone: turn[row] for bone, turn in turns.items()})
+        poses[frame] = replace(turned, position=_vec3(moved[row]))
+    return Combined(poses=poses, measured=len(kept) / len(seen))
 
 
 def _track(view: View) -> _Track:
@@ -263,7 +299,7 @@ def _interpolate(times: Array, values: Array, at: Array) -> Array:
     return mixed
 
 
-def _sync(a: _Track, b: _Track) -> float:
+def _sync(a: _Track, b: _Track) -> float | MatchError:
     """Seconds to add to the main view's times to match the side view's.
 
     Devices start recording at slightly different delays that their clocks don't
@@ -283,13 +319,24 @@ def _sync(a: _Track, b: _Track) -> float:
     at = np.arange(start, end, 1 / 30)
     reference = _standardized(movement(a, at))
     offsets = np.arange(-margin, margin + 1e-9, 0.01)
-    scores = [
-        float(np.sum(reference * _standardized(movement(b, at + offset)))) / len(at)
-        for offset in offsets
-    ]
-    best = int(np.argmax(scores))
-    # A peak at the edge of the search is not a peak.
-    if scores[best] < MIN_SYNC_CORRELATION or best in (0, len(scores) - 1):
+    scores = np.array(
+        [
+            np.sum(reference * _standardized(movement(b, at + offset))) / len(at)
+            for offset in offsets
+        ]
+    )
+    if scores.max() < MIN_SYNC_CORRELATION:
+        return 0.0
+    around = np.pad(scores, 1, constant_values=-np.inf)
+    peaks = np.flatnonzero(
+        (scores >= around[:-2])
+        & (scores >= around[2:])
+        & (scores >= scores.max() - SAME_CORRELATION)
+    )
+    best = peaks[np.argmin(np.abs(offsets[peaks]))]
+    if best in (0, len(offsets) - 1):  # The match, if any, is further away.
+        if scores[best] > scores[len(offsets) // 2] + CLEARLY_BETTER:
+            return MatchError("the two videos' times don't match; record again")
         return 0.0
     return float(offsets[best])
 
@@ -415,7 +462,7 @@ def _locate(a: _Track, b: _Track) -> _Rig:
         lengths = np.linalg.norm(points[:, heads] - points[:, tails], axis=2)
         return np.concatenate(
             [
-                _robust((apart[:, _LANDMARKS] * seen).ravel() / 0.02),
+                (apart[:, _LANDMARKS] * seen).ravel() / 0.02,
                 # Lines of sight alone don't fix the scale; the legs do.
                 (typical(lengths) / legs - 1) * weight / 0.03,
                 # Lines of sight also meet if the cameras face each other. Each
@@ -455,12 +502,6 @@ def _locate(a: _Track, b: _Track) -> _Rig:
     return rig(fit(first, seen * (distance < 4 * usual + 0.01)))
 
 
-def _robust(residuals: Array) -> Array:
-    """Residuals that barely grow once large, so a misplaced joint is ignored."""
-    limited: Array = np.sqrt(np.log1p(residuals**2))
-    return limited
-
-
 def _check(
     a: _Track, b: _Track, rig: _Rig, points: Array, miss: Array
 ) -> MatchError | None:
@@ -469,10 +510,7 @@ def _check(
         return MatchError("no part of the person was in view of both cameras")
     apart = np.linalg.norm(_disagreement(a, b, rig, points, miss), axis=2)
     if float(np.median(apart[:, _LANDMARKS][seen])) > MAX_MEDIAN_DISAGREEMENT:
-        return MatchError(
-            "the two views don't match; keep both cameras still, with only one "
-            "person in view"
-        )
+        return MatchError(DONT_MATCH)
     subject = np.median(points[:, _TORSO].mean(axis=1), axis=0)
     from_side = subject - rig.position
     cosine = subject @ from_side / np.linalg.norm(subject) / np.linalg.norm(from_side)
@@ -485,13 +523,15 @@ def _check(
     return None
 
 
-def _correct(
-    a: _Track, points: Array, miss: Array, side_visible: Array
-) -> tuple[dict[Bone, Array], Array]:
-    """The turn to apply to each bone, and where the pelvis goes, for each frame."""
+def _trust(a: _Track, b: _Track, miss: Array) -> Array:
+    """How much to rely on each triangulated joint, from 0 to 1."""
     distance = np.linalg.norm(miss, axis=2)
-    trust = a.visible * side_visible / (1 + (distance / HALF_TRUST_MISS) ** 2)
+    trust: Array = a.visible * b.visible / (1 + (distance / HALF_TRUST_MISS) ** 2)
+    return trust
 
+
+def _correct(a: _Track, points: Array, trust: Array) -> tuple[dict[Bone, Array], Array]:
+    """The turn to apply to each bone, and where the pelvis goes, for each frame."""
     torso = np.stack(
         [
             _alignment(body, seen, weight)
@@ -519,7 +559,7 @@ def _correct(
         joints[:, tail] = joints[:, head] + np.einsum(
             "nij,nj->ni", turns[bone], segment
         )
-    weights = trust[:, _ANCHORS, None] + 1e-9
+    weights = trust[:, _ANCHORS, None]
     away = points[:, _ANCHORS] - joints[:, _ANCHORS]
     position: Array = np.sum(away * weights, axis=1) / np.sum(weights, axis=1)
     return turns, position
@@ -548,13 +588,15 @@ def _swing(start: Array, end: Array, weight: Array) -> Array:
     return _rotations(vector)
 
 
+def _between(times: Array, turns: Array, at: Array) -> Array:
+    """Rotations at other times, turning evenly from one given to the next."""
+    matrices: Array = Slerp(times, _ROTATION.from_matrix(turns))(at).as_matrix()
+    return matrices
+
+
 def _rotations(vectors: Array) -> Array:
     """Matrices for rotation vectors: axes scaled by angles in radians."""
-    # scipy-stubs leaves part of from_rotvec's overloads unknown.
-    turns: Any = Rotation.from_rotvec(  # pyright: ignore[reportUnknownMemberType]
-        vectors
-    )
-    matrices: Array = turns.as_matrix()
+    matrices: Array = _ROTATION.from_rotvec(vectors).as_matrix()
     return matrices
 
 

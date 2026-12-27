@@ -15,9 +15,12 @@ from manikin.animation import Animation, first_pose
 from manikin.cameras import Role
 from manikin.clip import ClipError, clip_info, read_frames, trim_clip
 from manikin.pose import EstimateError, NoPerson, Pose, PoseBackend
-from manikin.two_view import MatchError, View, combine_views
+from manikin.two_view import Combined, MatchError, View, combine_views
 
 log = logging.getLogger(__name__)
+
+# Below this share of poses measured from both cameras, the preview says so.
+MOSTLY_MEASURED = 0.8
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,12 @@ class AnimationJob:
     def source(self, role: Role = Role.MAIN) -> Path:
         return self.staging / f"{role}-source"
 
+    def keep_only_clips(self) -> None:
+        """Remove uploads, even unfinished ones, so that they aren't saved."""
+        for path in self.staging.iterdir():
+            if path not in (self.clip, self.side_clip):
+                path.unlink(missing_ok=True)
+
     @property
     def clip(self) -> Path:
         return self.staging / "clip.mp4"
@@ -158,27 +167,28 @@ def _process(
 
     total = info.frame_count + (side.frame_count if isinstance(side, _Side) else 0)
     job.state = Estimating(done=0, total=total)
-    frames = _estimate(job, backend, job.clip)
-    if isinstance(frames, Failed):
-        return frames
+    estimated = _estimate(job, backend, job.clip)
+    if isinstance(estimated, Failed):
+        return estimated
+    frames: Sequence[Pose | None] = estimated
     warnings: list[str] = []
-    if isinstance(side, _Side):
-        side_frames = _estimate(job, backend, job.side_clip)
-        if isinstance(side_frames, Failed):
-            return side_frames
-        combined = combine_views(
-            View(times=[i / info.fps for i in range(len(frames))], poses=frames),
-            View(
-                times=[side.start + i / side.fps for i in range(len(side_frames))],
-                poses=side_frames,
-            ),
-        )
-        if isinstance(combined, MatchError):
-            side = combined
-        else:
-            frames = combined
+    result: Combined | MatchError | None = None
     if isinstance(side, MatchError):
-        warnings.append(f"Used only the main camera: {side.message}")
+        result = side
+    elif side is not None:
+        main_view = View(times=[i / info.fps for i in range(len(frames))], poses=frames)
+        result = _combine_side(job, backend, main_view, side)
+        if job.cancelled.is_set():
+            return Failed("Cancelled")
+    if isinstance(result, MatchError):
+        warnings.append(f"Used only the main camera: {result.message}")
+    if isinstance(result, Combined):
+        frames = result.poses
+        if result.measured < MOSTLY_MEASURED:
+            warnings.append(
+                "The second camera could correct only "
+                f"{result.measured:.0%} of the video directly"
+            )
 
     animation = Animation(fps=info.fps, frames=frames)
     if first_pose(animation) is None:
@@ -218,6 +228,21 @@ def _trim_side(
     return _Side(
         start=first - (start + ahead), fps=info.fps, frame_count=info.frame_count
     )
+
+
+def _combine_side(
+    job: AnimationJob, backend: PoseBackend, main: View, side: _Side
+) -> Combined | MatchError:
+    """Correct the main view, which is still good if anything here fails."""
+    try:
+        poses = _estimate(job, backend, job.side_clip)
+        if isinstance(poses, Failed):
+            return MatchError(poses.message)
+        times = [side.start + i / side.fps for i in range(len(poses))]
+        return combine_views(main, View(times=times, poses=poses))
+    except Exception as e:
+        log.exception("Combining the two cameras failed")
+        return MatchError(f"combining the views failed: {e}")
 
 
 def _estimate(

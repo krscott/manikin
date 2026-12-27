@@ -1,15 +1,22 @@
 """Two synthetic cameras film a moving body whose true motion is known."""
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
+from manikin.animation import (
+    SMOOTHING_LEVELS,
+    Animation,
+    animated_poses,
+    camera_position,
+    smoothed_roots,
+)
 from manikin.mhr import Array, facing_angle, rotation_z
 from manikin.pose import SKELETON, Bone, BoneFrame, Joint, Pose
-from manikin.two_view import MatchError, View, combine_views
+from manikin.two_view import Combined, MatchError, View, combine_views
 
 FPS = 15
 SECONDS = 6
@@ -157,7 +164,7 @@ def true_joints(pose: Pose) -> dict[Joint, Array]:
     return {j: pose.position + turn @ np.array(p) for j, p in pose.joints.items()}
 
 
-def errors(view: View, poses: list[Pose | None], joint: Joint) -> Array:
+def errors(view: View, poses: Sequence[Pose | None], joint: Joint) -> Array:
     """Distance of a joint from the truth in each frame, in meters."""
     return np.array(
         [
@@ -168,10 +175,16 @@ def errors(view: View, poses: list[Pose | None], joint: Joint) -> Array:
     )
 
 
-def combined(main: View, side: View) -> list[Pose | None]:
+def combined(main: View, side: View) -> Sequence[Pose | None]:
     result = combine_views(main, side)
-    assert not isinstance(result, MatchError), result
-    return result
+    assert isinstance(result, Combined), result
+    return result.poses
+
+
+def largest_step(poses: Sequence[Pose | None], joint: Joint) -> float:
+    """The furthest a joint moves between frames, in meters."""
+    path = np.array([true_joints(pose)[joint] for pose in poses if pose is not None])
+    return float(np.linalg.norm(np.diff(path, axis=0), axis=1).max())
 
 
 @pytest.mark.parametrize(
@@ -213,13 +226,42 @@ def test_movement_corrects_the_clocks(main: View) -> None:
     assert np.median(result) < DISTANCE_ERROR
 
 
-def test_gaps_in_the_side_view_do_not_jump(main: View, side: View) -> None:
-    poses = [None if 2 <= t <= 3 else p for t, p in zip(side.times, side.poses)]
-    result = combined(main, replace(side, poses=poses))
-    hips = np.array([p.position for p in result if p is not None])
-    steps = np.linalg.norm(np.diff(hips, axis=0), axis=1)
-    assert len(hips) == len(main.times)
-    assert steps.max() < 0.08
+def nobody(_: float) -> None:
+    return None
+
+
+def someone_else(t: float) -> Pose:
+    return from_side({j: p + [0.9, 0.8, 0.0] for j, p in body(t + 1.5).items()})
+
+
+def out_of_view(t: float) -> Pose:
+    pose = from_side(body(t))
+    points = {j: (x + SIZE[0], y) for j, (x, y) in pose.image_points.items()}
+    return replace(pose, image_points=points)
+
+
+@pytest.mark.parametrize("instead", [nobody, someone_else, out_of_view])
+@pytest.mark.parametrize("span", [(2, 3), (5, 6)])
+def test_losing_the_side_view_for_a_while_does_not_jump(
+    main: View,
+    side: View,
+    instead: Callable[[float], Pose | None],
+    span: tuple[int, int],
+) -> None:
+    poses = [
+        instead(t) if span[0] <= t <= span[1] else pose
+        for t, pose in zip(side.times, side.poses)
+    ]
+    result = combine_views(main, replace(side, poses=poses))
+    assert isinstance(result, Combined), result
+    assert 0.7 < result.measured < 0.95
+    truth = film(lambda t: seen(body(t)))
+    for joint in (Joint.HIP_L, Joint.ANKLE_L, Joint.HEAD):
+        expected = max(
+            float(np.linalg.norm(body(t + 1 / FPS)[joint] - body(t)[joint]))
+            for t in truth.times
+        )
+        assert largest_step(result.poses, joint) < expected + 0.05
 
 
 def test_keeps_frames_without_a_person(main: View, side: View) -> None:
@@ -265,9 +307,47 @@ def test_cameras_side_by_side(main: View) -> None:
 
 def test_moving_side_camera_does_not_match(main: View) -> None:
     def drifting(t: float) -> Pose:
-        away = np.array([-0.8 * t, 0.0, 0.25 * math.sin(3 * t)])
+        away = np.array([-0.2 * t, 0.0, 0.1 * t])
         return from_side(body(t), SIDE_POSITION + away)
 
     result = combine_views(main, film(drifting))
     assert isinstance(result, MatchError)
     assert "don't match" in result.message
+
+
+def test_clocks_too_far_apart(main: View) -> None:
+    result = combine_views(main, film(lambda t: from_side(body(t)), late=0.55))
+    assert isinstance(result, MatchError)
+    assert "times don't match" in result.message
+
+
+def test_planted_foot_drifts_less_than_half_as_much() -> None:
+    """With Light smoothing on both, as in the preview."""
+
+    def lean(t: float) -> dict[Joint, Array]:
+        """The body sways over a left foot that stays in place."""
+        joints = body(t)
+        away = np.array([0.1, 3.2, -1.0]) - joints[Joint.BALL_L]
+        return {joint: p + away for joint, p in joints.items()}
+
+    def drift(poses: Sequence[Pose | None]) -> float:
+        animation = Animation(fps=FPS, frames=poses)
+        animated = animated_poses(animation)
+        roots = smoothed_roots(
+            [pose.root if pose else None for pose in animated],
+            camera=camera_position(animation),
+            fps=FPS,
+            seconds=SMOOTHING_LEVELS["light"],
+        )
+        foot = np.array(
+            [
+                np.array(pose.joints[Joint.BALL_L]) - pose.root + root
+                for pose, root in zip(animated, roots)
+                if pose is not None and root is not None
+            ]
+        )
+        return float(np.ptp(foot, axis=0).max())
+
+    main = film(lambda t: seen(lean(t), stretch=0.8))
+    side = film(lambda t: from_side(lean(t)), fps=12)
+    assert drift(combined(main, side)) < drift(main.poses) / 2

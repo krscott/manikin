@@ -193,16 +193,19 @@ async function followRecording(shown) {
   }
 }
 
-async function animateRecording({ start, end, recording }) {
+async function animateRecording(shown) {
+  const { start, end, recording } = shown;
   $("trim-upload").disabled = true;
   const span = `start=${start.toFixed(3)}&end=${end.toFixed(3)}`;
   try {
     const response = await fetch(`/api/recordings/${recording.id}/animate?${span}`, { method: "POST" });
     const body = await response.json().catch(() => ({}));
+    if (trim !== shown) return; // Cancelled meanwhile.
     if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
     current = { kind: "animation", id: recording.id };
     followAnimation(current);
   } catch (e) {
+    if (trim !== shown) return;
     $("trim-error").textContent = e.message;
     $("trim-upload").disabled = false;
   }

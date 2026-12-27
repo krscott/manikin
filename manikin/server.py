@@ -80,7 +80,7 @@ MISSING_ANIMATION = (
 )
 BUSY = (
     "Another video is still being processed or waiting in its preview. "
-    "View it on the start page, then Accept or Retake it."
+    "Go to the start page to view or discard it."
 )
 
 ROLE_TAKEN = {
@@ -309,7 +309,10 @@ def create_app(
             data += chunk
             if len(data) > MAX_VIEW_BYTES:
                 return _error(413, "The camera's picture is too large")
-        cameras.set_view(request.path_params["role"], bytes(data))
+        role: Role = request.path_params["role"]
+        device = request.query_params.get("device", "")
+        if not cameras.set_view(role, bytes(data), device=device):
+            return _error(409, ROLE_TAKEN[role])
         return Response(status_code=204)
 
     async def get_camera_view(request: Request) -> Response:
@@ -440,6 +443,7 @@ def create_app(
         found.state = Saving(ready=ready)
 
         def save() -> Path | SaveError:
+            found.keep_only_clips()
             document = anim.animation_file(
                 animation,
                 smoothing=smoothing,

@@ -396,7 +396,12 @@ def test_cameras_see_each_other(
         assert c.post("/api/recordings").status_code == 409  # Side isn't ready.
 
         assert c.get("/api/cameras/main/view").status_code == 204
-        assert c.put("/api/cameras/main/view", content=b"jpeg").status_code == 204
+        assert (
+            c.put("/api/cameras/main/view?device=main", content=b"jpeg").status_code
+            == 204
+        )
+        other = c.put("/api/cameras/main/view?device=third", content=b"x")
+        assert other.status_code == 409
         assert c.get("/api/cameras/main/view").content == b"jpeg"
 
         # Leaving, or going silent, frees the role.
@@ -489,6 +494,39 @@ def test_unusable_second_video(
         assert wait_for_job(c, job_id)["state"] == "ready"
         preview = c.get(f"/api/animations/{job_id}/preview").json()
         assert message in preview["warnings"][0]
+
+
+def test_side_camera_failure_keeps_the_main_result(
+    tmp_path: Path, sample_pose: Pose, video: Path, clock: Clock
+) -> None:
+    backend = FakeBackend(
+        lambda i: sample_pose if i < 30 else EstimateError("Not enough GPU memory")
+    )
+    with client(backend, tmp_path, clock) as c:
+        job_id = start_recording(c)["id"]
+        for role in ("main", "side"):
+            assert send(c, job_id, role, video.read_bytes(), 0) == 200
+        c.post(f"/api/recordings/{job_id}/animate?start=0&end=1")
+        assert wait_for_job(c, job_id)["state"] == "ready"
+        preview = c.get(f"/api/animations/{job_id}/preview").json()
+        assert "Not enough GPU memory" in preview["warnings"][0]
+
+
+def test_saves_no_untrimmed_video(
+    tmp_path: Path, sample_pose: Pose, video: Path, clock: Clock
+) -> None:
+    with client(FakeBackend(sample_pose), tmp_path, clock) as c:
+        job_id = start_recording(c)["id"]
+        assert send(c, job_id, "main", video.read_bytes(), 0) == 200
+        # The second camera started after the trimmed span.
+        assert send(c, job_id, "side", video.read_bytes(), 60_000) == 200
+        c.post(f"/api/recordings/{job_id}/animate?start=0&end=1")
+        assert wait_for_job(c, job_id)["state"] == "ready"
+        [staging] = staging_dirs(tmp_path)
+        (staging / "side-source.0123").write_bytes(b"still uploading")
+        saved = c.post(f"/api/animations/{job_id}/accept", json={"smoothing": "off"})
+        files = tmp_path / saved.json()["saved"]
+        assert sorted(p.name for p in files.iterdir()) == ["animation.json", "clip.mp4"]
 
 
 def test_abandoned_recording_expires(

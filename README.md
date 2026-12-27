@@ -82,9 +82,10 @@ For an animation:
 ### Two cameras
 
 A second device filming from the side fixes most of the error in movement toward
-and away from the camera, for both the body and the limbs. Any two devices with a
-camera and a current browser work, such as a laptop and a phone. Browsers only
-allow camera access over HTTPS, so first set up [HTTPS](#https).
+and away from the camera, for both the body and the limbs. Use any two
+devices with a camera and a current browser, such as a laptop and a phone; only
+Firefox has been tested. Browsers only allow camera access over HTTPS, so first
+set up [HTTPS](#https).
 
 1. Open manikin's HTTPS address on both devices. Tap **Main camera** on one and
    **Second camera** on the other, and allow camera access.
@@ -277,8 +278,7 @@ the second camera's correction.
   camera is the least accurate part of root motion, because it is inferred from
   the subject's apparent size. **Smooth distance** removes its jitter but not
   slow drift, and softens quick steps. [Two cameras](#two-cameras) fix most of
-  both. Feet are not locked to the ground and may
-  slide.
+  both. Feet are not locked to the ground and may slide.
 - Without `https_port`, the page is plain HTTP on the tailnet. Browsers mark it
   "Not secure", which does not affect the native camera.
 

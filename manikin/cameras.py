@@ -44,6 +44,8 @@ class Cameras:
         current = self.get(role)
         if current is not None and current.device != device:
             return False
+        if current is None:
+            self._views.pop(role, None)  # From a device that has gone.
         self._cameras[role] = Camera(device=device, state=state, seen=self._clock())
         return True
 
@@ -53,8 +55,13 @@ class Cameras:
             del self._cameras[role]
             self._views.pop(role, None)
 
-    def set_view(self, role: Role, jpeg: bytes) -> None:
+    def set_view(self, role: Role, jpeg: bytes, *, device: str) -> bool:
+        """Keep a camera's latest picture; False if the device isn't that camera."""
+        current = self.get(role)
+        if current is None or current.device != device:
+            return False
         self._views[role] = jpeg
+        return True
 
     def view(self, role: Role) -> bytes | None:
         """The latest picture from a camera that is still there."""

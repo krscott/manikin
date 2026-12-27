@@ -5,7 +5,7 @@ const POLL_MS = 250;
 const VIEW_MS = 500;
 const VIEW_WIDTH = 480;
 const CLOCK_SAMPLES = 15;
-const UPLOAD_ATTEMPTS = 5;
+const RETRY_MS = 2000;
 const BITS_PER_SECOND = 8_000_000;
 
 const $ = (id) => document.getElementById(id);
@@ -49,15 +49,22 @@ export function openCamera(role, { onRecorded }) {
   let stream = null;
   let clockOffset = null;
   let state = "starting"; // Reported to the server: ready, recording, sending.
-  let recorder = null;
-  let handled = null; // The last recording this device took part in.
+  // The recording this device takes part in, from its countdown until it stops:
+  // { recorder, over }.
+  let active = null;
+  let handled = null; // The id of the last one.
+  let started = null; // The id of one this page started and must discard if left.
   let wakeLock = null;
 
   const serverNow = () => Date.now() + clockOffset;
   const setStatus = (text) => ($("camera-status").textContent = text);
   const setError = (text) => ($("camera-error").textContent = text);
+  // A camera that was unplugged, or could not be switched to, has an ended track.
+  const live = () => stream?.getVideoTracks()[0].readyState === "live";
+  const reported = () => (state === "ready" && !live() ? "no camera" : state);
 
   async function openStream(deviceId = null) {
+    // Phones can't open one camera while another is in use.
     stream?.getTracks().forEach((track) => track.stop());
     const lens = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } };
     const opened = await navigator.mediaDevices.getUserMedia({
@@ -67,6 +74,7 @@ export function openCamera(role, { onRecorded }) {
       opened.getTracks().forEach((track) => track.stop());
       return;
     }
+    stream?.getTracks().forEach((track) => track.stop());
     stream = opened;
     $("own-view").srcObject = stream;
     const used = stream.getVideoTracks()[0].getSettings().deviceId;
@@ -84,74 +92,103 @@ export function openCamera(role, { onRecorded }) {
     if (closed) wakeLock?.release();
   }
 
-  async function record({ id, start }) {
+  async function record({ id, start, stop }) {
+    const mine = (active = { recorder: null, over: false });
     handled = id;
     state = "recording";
+    // The clocks may have changed since the page opened.
+    clockOffset = await measureClock().catch(() => clockOffset);
     const chunks = [];
-    const recording = new MediaRecorder(stream, { videoBitsPerSecond: BITS_PER_SECOND });
-    recording.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    const started = new Promise((resolve) => (recording.onstart = () => resolve(serverNow())));
+    const recorder = new MediaRecorder(stream, { videoBitsPerSecond: BITS_PER_SECOND });
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const began = new Promise((resolve) => (recorder.onstart = () => resolve(serverNow())));
     const stopped = new Promise((resolve, reject) => {
-      recording.onstop = resolve;
-      recording.onerror = (e) => reject(e.error ?? new Error("the browser stopped recording"));
+      recorder.onstop = resolve;
+      recorder.onerror = (e) => reject(e.error ?? new Error("the browser stopped recording"));
     });
     await sleep(start - serverNow());
-    if (closed) return;
-    recorder = recording;
+    if (closed || mine.over) {
+      finish(); // Cancelled during the countdown.
+      return;
+    }
+    mine.recorder = recorder;
     recorder.start(1000); // Hand over data every second rather than all at the end.
-    await stopped;
-    recorder = null;
+    // Stops by itself if the server can't be reached.
+    const limit = setTimeout(stopRecorder, stop - serverNow());
+    await stopped.finally(() => clearTimeout(limit));
+    active = null;
     if (closed) return;
-    const startedAt = await started;
+    const startedAt = await began;
     const file = new Blob(chunks, { type: chunks[0]?.type || "video/webm" });
     const sent = send(id, file, startedAt);
     state = "sending";
     if (main) {
+      started = null; // Trimming takes over from here.
       onRecorded({ file, id, duration: (serverNow() - startedAt) / 1000, sent });
       return;
     }
     setError((await sent) ?? "");
+    finish();
+  }
+
+  function finish() {
+    active = null;
     state = "ready";
   }
 
-  // Keeps going after the page moves on to trimming.
+  function stopRecorder() {
+    if (active?.recorder?.state === "recording") active.recorder.stop();
+  }
+
+  // Keeps going after the page moves on to trimming, until the server answers: it
+  // no longer knows a recording that was cancelled.
   async function send(id, file, startedAt) {
     const target = `/api/recordings/${id}/videos/${role}?started=${startedAt}`;
-    for (let attempt = 1; ; attempt++) {
+    while (true) {
       try {
         await request(target, { method: "PUT", body: file });
         return null;
       } catch (e) {
         // The main camera may go on without this video, or cancel.
         if (e.status === 404 && !main) return null;
-        if (e.status || attempt === UPLOAD_ATTEMPTS) return `Could not send the video: ${e.message}`;
-        await sleep(1000 * attempt);
+        const unreachable = !e.status || [502, 503, 504].includes(e.status);
+        if (!unreachable) return `Could not send the video: ${e.message}`;
+        await sleep(RETRY_MS);
       }
     }
   }
 
   function followRecording(recording) {
-    if (recording && recording.id !== handled && stream && state === "ready") {
-      // Joining late would record nothing useful.
-      if (serverNow() < recording.start + 1000) {
-        record(recording).catch((e) => {
-          recorder = null;
-          state = "ready";
-          setError(`Recording failed: ${e.message}`);
-        });
-      }
+    // Joining late would record nothing useful.
+    const joinable = recording && recording.id !== handled && serverNow() < recording.start + 1000;
+    if (joinable && reported() === "ready") {
+      record(recording).catch((e) => {
+        stopRecorder();
+        if (main) discardStarted();
+        finish();
+        setError(`Recording failed: ${e.message}`);
+      });
     }
-    const over = !recording || recording.id !== handled || serverNow() >= recording.stop;
-    if (recorder?.state === "recording" && over) recorder.stop();
+    if (active && (!recording || recording.id !== handled || serverNow() >= recording.stop)) {
+      active.over = true;
+      stopRecorder();
+    }
+  }
+
+  function discardStarted() {
+    if (!started) return;
+    fetch(`/api/animations/${started}`, { method: "DELETE", keepalive: true }).catch(() => {});
+    started = null;
   }
 
   function describe(other, recording) {
-    const live = state === "recording" && recording;
-    if (live && serverNow() < recording.start) {
+    const underway = state === "recording" && recording;
+    if (underway && serverNow() < recording.start) {
       return `Recording in ${Math.ceil((recording.start - serverNow()) / 1000)}…`;
     }
-    if (live) return `Recording: ${Math.floor((serverNow() - recording.start) / 1000)} s`;
+    if (underway) return `Recording: ${Math.floor((serverNow() - recording.start) / 1000)} s`;
     if (state === "starting") return "Starting the camera…";
+    if (reported() === "no camera") return "This camera stopped. Choose a camera below.";
     if (state === "sending") return "Sending the video. Keep this page open…";
     if (!other) {
       return main
@@ -169,16 +206,16 @@ export function openCamera(role, { onRecorded }) {
         const { other, recording } = await request(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ device, state }),
+          body: JSON.stringify({ device, state: reported() }),
         });
         if (closed) return;
         followRecording(recording);
         setStatus(describe(other, recording));
-        const live = state === "recording";
-        $("camera-record").textContent = live ? "Stop" : "Record";
-        $("camera-record").disabled = live
+        const recordingNow = state === "recording";
+        $("camera-record").textContent = recordingNow ? "Stop" : "Record";
+        $("camera-record").disabled = recordingNow
           ? !recording || serverNow() < recording.start
-          : !(state === "ready" && other === "ready");
+          : !(reported() === "ready" && other === "ready");
         $("lens").disabled = state !== "ready";
       } catch (e) {
         if (closed) return;
@@ -195,13 +232,13 @@ export function openCamera(role, { onRecorded }) {
     const video = $("own-view");
     let shown = null;
     while (!closed) {
-      if (state === "ready" && video.videoWidth) {
+      if (reported() === "ready" && video.videoWidth) {
         try {
           canvas.width = VIEW_WIDTH;
           canvas.height = Math.round((VIEW_WIDTH * video.videoHeight) / video.videoWidth);
           canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
           const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.6));
-          await fetch(`${url}/view`, { method: "PUT", body: jpeg });
+          await fetch(`${url}/view?device=${device}`, { method: "PUT", body: jpeg });
           const response = await fetch(otherUrl);
           if (response.status === 200) {
             const next = URL.createObjectURL(await response.blob());
@@ -223,9 +260,12 @@ export function openCamera(role, { onRecorded }) {
     $("camera-record").disabled = true; // Until the next report.
     setError("");
     try {
-      await request(state === "recording" ? `/api/recordings/${handled}/stop` : "/api/recordings", {
-        method: "POST",
-      });
+      if (state === "recording") {
+        await request(`/api/recordings/${handled}/stop`, { method: "POST" });
+      } else {
+        started = (await request("/api/recordings", { method: "POST" })).id;
+        if (closed) discardStarted();
+      }
     } catch (e) {
       setError(e.message);
     }
@@ -260,7 +300,10 @@ export function openCamera(role, { onRecorded }) {
     shareViews();
   }
 
-  const leave = () => fetch(`${url}?device=${device}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  function leave() {
+    discardStarted(); // Left before stopping, so there is nothing to trim.
+    fetch(`${url}?device=${device}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  }
   setError("");
   $("lens").replaceChildren();
   $("other-view").removeAttribute("src");
@@ -278,11 +321,7 @@ export function openCamera(role, { onRecorded }) {
   return {
     close() {
       closed = true;
-      if (main && state === "recording") {
-        // Left before stopping, so there is nothing to trim.
-        fetch(`/api/animations/${handled}`, { method: "DELETE" }).catch(() => {});
-      }
-      if (recorder?.state === "recording") recorder.stop();
+      stopRecorder();
       stream?.getTracks().forEach((track) => track.stop());
       $("own-view").srcObject = null;
       wakeLock?.release();

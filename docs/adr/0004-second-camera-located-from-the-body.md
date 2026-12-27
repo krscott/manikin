@@ -14,7 +14,9 @@ about 5%, but movement is much more accurate.
 Both the hips and the limbs are corrected. Correcting only the hips left 10-15 cm
 of drift, because a single view also misjudges which way the legs point in depth.
 Bones keep their twist from the main camera, since joint positions don't show it.
-Where the views disagree about a joint, the main camera's pose counts more.
+Where the views disagree about a joint, the main camera's pose counts more. Where
+the side camera can't correct a frame at all, the correction is interpolated from
+its neighbors so that the body doesn't jump.
 
 The result is an ordinary animation: `animation.json` and the Blender add-on don't
 know about the second camera. If the views can't be matched, the animation uses
