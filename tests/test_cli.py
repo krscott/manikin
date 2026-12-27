@@ -1,5 +1,4 @@
 import ast
-import inspect
 import os
 import socket
 import subprocess
@@ -7,12 +6,7 @@ import sys
 from pathlib import Path
 
 from manikin.__main__ import EXIT_CONFIG, EXIT_SETUP
-from manikin.animation import (
-    ANIMATION_FORMAT,
-    ANIMATION_FORMAT_VERSION,
-    SMOOTHING_LEVELS,
-    smoothed_roots,
-)
+from manikin.animation import ANIMATION_FORMAT, ANIMATION_FORMAT_VERSION
 from manikin.pose import POSE_FORMAT, POSE_FORMAT_VERSION
 from manikin.saved_pose import make_staging_dir
 from manikin.weights import MODEL_FILES
@@ -35,11 +29,6 @@ def test_addon_reads_the_current_pose_format() -> None:
     assert addon_constant("POSE_FORMAT_VERSION") == POSE_FORMAT_VERSION
     assert addon_constant("ANIMATION_FORMAT") == ANIMATION_FORMAT
     assert addon_constant("ANIMATION_FORMAT_VERSION") == ANIMATION_FORMAT_VERSION
-
-
-def test_addon_smooths_as_the_preview_does() -> None:
-    assert addon_constant("SMOOTHING_LEVELS") == SMOOTHING_LEVELS
-    assert inspect.getsource(smoothed_roots) in ADDON.read_text()
 
 
 def test_blender_script_command(tmp_path: Path) -> None:

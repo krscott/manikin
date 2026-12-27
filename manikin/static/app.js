@@ -5,7 +5,6 @@ const COLORS = { L: "#3b82f6", R: "#f97316", C: "#e5e7eb" };
 const MAX_CLIP_SECONDS = 60;
 const MAX_VIDEO_BYTES = 2 * 1024 ** 3;
 const POLL_MS = 1000;
-const DEFAULT_SMOOTHING = "light";
 
 const $ = (id) => document.getElementById(id);
 const sections = ["capture", "trim", "processing", "preview", "saved", "failed"];
@@ -271,7 +270,7 @@ async function showPreview() {
   $("scrubber").hidden = !animated;
   $("clip").hidden = !animated;
   $("smoothing").hidden = !animated;
-  $("smoothing").querySelector(`[value="${DEFAULT_SMOOTHING}"]`).checked = true;
+  if (animated) showSmoothings(preview);
   selectTab("photo");
 
   const warnings = $("warnings");
@@ -327,6 +326,17 @@ function drawSkeleton(ctx, edges, imagePoints, k) {
   }
 }
 
+// A dot on the ball of each planted foot.
+function drawPlanted(ctx, frame, k) {
+  ctx.fillStyle = "#ffffff";
+  for (const name of frame.planted) {
+    const [x, y] = frame.image_points[name].map((v) => v * k);
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(5, ctx.canvas.width / 90), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function createPlayer(item) {
   const { preview, clipUrl } = item;
   const { frames, fps, edges } = preview;
@@ -351,13 +361,16 @@ function createPlayer(item) {
     $("frame-label").textContent =
       `${formatTime(index / fps)} · ${index + 1}/${frames.length}` + (frame ? "" : " · no person");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (frame) drawSkeleton(ctx, edges, frame.image_points, k);
+    if (frame) {
+      drawSkeleton(ctx, edges, frame.image_points, k);
+      drawPlanted(ctx, frame, k);
+    }
     updateViewer();
   }
 
   function updateViewer() {
     const frame = frames[shownFrame];
-    if (frame) viewer?.update(frame.joints, preview.smoothing[smoothingLevel()][shownFrame]);
+    if (frame) viewer?.update(frame.joints, preview.smoothings[chosenSmoothing()].shifts[shownFrame]);
     else viewer?.update(null);
   }
 
@@ -417,7 +430,24 @@ function createPlayer(item) {
   };
 }
 
-function smoothingLevel() {
+function showSmoothings({ smoothings, default_smoothing }) {
+  $("smoothings").replaceChildren(
+    ...Object.entries(smoothings).map(([value, { label }]) => {
+      const input = Object.assign(document.createElement("input"), {
+        type: "radio",
+        name: "smoothing",
+        value,
+        checked: value === default_smoothing,
+      });
+      const text = Object.assign(document.createElement("span"), { textContent: label });
+      const choice = document.createElement("label");
+      choice.append(input, text);
+      return choice;
+    }),
+  );
+}
+
+function chosenSmoothing() {
   return $("smoothing").querySelector(":checked").value;
 }
 
@@ -549,11 +579,13 @@ async function accept() {
   const buttons = [$("accept"), $("retake")];
   for (const b of buttons) b.disabled = true;
   $("accept-error").textContent = "";
+  const choices = { name: $("pose-name").value.trim() };
+  if (current.kind === "animation") choices.smoothing = chosenSmoothing();
   try {
     const response = await fetch(`${apiPath(current)}/accept`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("pose-name").value.trim(), smoothing: smoothingLevel() }),
+      body: JSON.stringify(choices),
     });
     const body = await response.json().catch(() => ({}));
     if (response.status === 404) {

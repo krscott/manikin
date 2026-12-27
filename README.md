@@ -76,8 +76,10 @@ For an animation:
    and restarting manikin discards it.
 4. Check the preview: step through the frames with the slider or **Play**, in
    the video or the 3D view. **Smooth distance** steadies movement toward and
-   away from the phone, which is the hardest to estimate; compare its levels in
-   the 3D view. Then **Accept** or **Retake** the whole animation.
+   away from the phone, which is the hardest to estimate; compare its choices in
+   the 3D view. **Hold feet** (the default) also keeps feet still while they are
+   planted, which a white dot marks in the video. If dots appear on moving feet,
+   choose **Smooth**. Then **Accept** or **Retake** the whole animation.
 
 The model loads with the first photo or video (several seconds) and unloads
 after `model_idle_timeout` seconds without use. It runs in a separate process,
@@ -115,9 +117,9 @@ needed. Frames where no person was found get no key:
   `root`. When off, the character stays in place: the import still removes
   the torso's location keys in its span, but adds none. The character turns
   as the subject turned either way.
-- **Smooth distance** (default **As saved**): how strongly to steady root motion
-  toward and away from the camera. The file keeps the raw movement, so you can
-  import again with another level.
+- **Smooth distance** (default **As saved**): how to steady root motion toward and
+  away from the camera. The selected file's choices are listed, including the raw
+  movement (**Off**), so you can import again with another one.
 
 For blocking, select the keys and set their interpolation to Constant
 (<kbd>T</kbd> in the Dope Sheet) to see the poses as held keys.
@@ -207,19 +209,19 @@ The subject's yaw relative to the camera is removed; lean is kept, assuming the
 phone was held roughly level. `version` changes whenever the format changes
 incompatibly.
 
-An animation's poses use the same `bones`, but keep the subject's turns
-relative to the first pose, which faces -Y. Each pose's `root`, in meters in the
-same axes, is how far the midpoint of the hip joints is from standing: X and Y
-from where it was in the first pose, and Z from the subject's standing hip
-height above the ground. A clip that starts crouched therefore stays on the
-ground. manikin finds the ground from the lowest foot points over the clip.
-`leg_length` is the subject's hip-to-ankle length in meters, for scaling `root`
-to a rig. All of this assumes the camera did not move.
+An animation's poses use the same `bones`, but keep the subject's turns relative
+to the first pose, which faces -Y. Each pose's `roots` hold the root motion from
+each smoothing, in meters in the same axes. A root is how far the midpoint of
+the hip joints is from standing: X and Y from where it was in the first pose,
+and Z from the subject's standing hip height above the ground. A clip that
+starts crouched therefore stays on the ground. manikin finds the ground from the
+lowest foot points over the clip. `leg_length` is the subject's hip-to-ankle
+length in meters, for scaling `roots` to a rig. All of this assumes the camera
+did not move.
 
-`root` is the raw estimate. `smoothing` is the level chosen in the preview, as
-the standard deviation in seconds of the Gaussian weights for smoothing each
-`root`'s distance from `camera` (0 is off). `camera` is the camera's position in
-the same axes as `root`.
+`smoothing` names the smoothing chosen in the preview, and `smoothings` has the
+label and description of each one. `off` is the raw estimate. The others change
+only the hips' distance from the camera.
 
 ## Limitations
 
@@ -234,9 +236,8 @@ the same axes as `root`.
 - Animations are estimated frame by frame, so the joints jitter slightly;
   keying every few frames hides most of it. Movement toward or away from the
   camera is the least accurate part of root motion, because it is inferred from
-  the subject's apparent size. **Smooth distance** removes its jitter but not
-  slow drift, and softens quick steps. Feet are not locked to the ground and may
-  slide.
+  the subject's apparent size. **Smooth distance** steadies it, but softens
+  quick steps, and planted feet still slide a little, most during pivots.
 - The page is plain HTTP on the tailnet. Browsers mark it "Not secure", which
   does not affect the native camera.
 

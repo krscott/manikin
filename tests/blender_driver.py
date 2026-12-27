@@ -71,7 +71,7 @@ def animation(addon: Any, rig: Any, path: Path) -> dict[str, Any]:
     import_animation(
         "EXEC_DEFAULT", True, filepath=str(path), key_step=2, smoothing="off"
     )
-    raw_error = root_error(addon, rig, document, smoothing=0.0)
+    raw_error = root_error(addon, rig, document, smoothing="off")
     scene.frame_set(10)
     result = import_animation("EXEC_DEFAULT", True, filepath=str(path), key_step=4)
 
@@ -103,23 +103,16 @@ def video_index(document: dict[str, Any], frame: int) -> int:
     return min(len(document["frames"]) - 1, index)
 
 
-def root_error(
-    addon: Any, rig: Any, document: dict[str, Any], smoothing: float
-) -> float:
-    """The hips' worst distance, over the keyed frames, from the smoothed root."""
-    roots = addon.smoothed_roots(
-        [pose and pose["root"] for pose in document["frames"]],
-        camera=document["camera"],
-        fps=document["fps"],
-        seconds=smoothing,
-    )
+def root_error(addon: Any, rig: Any, document: dict[str, Any], smoothing: str) -> float:
+    """The hips' worst distance, over the keyed frames, from the smoothing's root."""
     scale = addon._leg_length(rig) / document["leg_length"]
     rest_hips = addon._hips(rig.data.bones, "head_local")
     placed = root_placement(rig)
     worst = 0.0
     for frame in keyed_frames(addon, rig):
         bpy.context.scene.frame_set(frame)
-        root = Vector(roots[video_index(document, frame)])
+        pose = document["frames"][video_index(document, frame)]
+        root = Vector(pose["roots"][smoothing])
         target = placed @ (rest_hips + root * scale)
         worst = max(worst, (addon._hips(rig.pose.bones, "head") - target).length)
     return worst
